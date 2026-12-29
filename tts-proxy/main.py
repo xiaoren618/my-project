@@ -77,12 +77,14 @@ def normalize_public_domain(raw: str) -> str:
         raise ValueError("域名格式无效，请输入如 z-lib.xx 的域名")
     if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
         raise ValueError("不支持本地或内网域名")
+    is_ip = False
     try:
         ipaddress.ip_address(host)
+        is_ip = True
+    except ValueError:
+        pass
+    if is_ip:
         raise ValueError("请使用域名而非 IP 地址")
-    except ValueError as exc:
-        if "IP" in str(exc):
-            raise
     return host
 
 
