@@ -1,9 +1,10 @@
-const CACHE_NAME = 'moyun-audiobook-v6';
+const CACHE_NAME = 'moyun-audiobook-v7';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './epub.js',
   './manifest.json',
   './icon.svg'
 ];

@@ -2,6 +2,8 @@
  * 墨韵听书 (MoYun Audio) — iOS & macOS 跨端有声书与 TTS 听书引擎
  */
 
+import { parseEpub } from './epub.js';
+
 const DB_NAME = 'MoyunAudioDB';
 const DB_VERSION = 1;
 const STORE_BOOKS = 'books';
@@ -276,7 +278,28 @@ const FREE_AI_VOICES = [
   { id: 'ai-free:zh-CN-liaoning-XiaobeiNeural', voice: 'zh-CN-liaoning-XiaobeiNeural', label: '晓北 · 东北方言女声' },
   { id: 'ai-free:zh-CN-shaanxi-XiaoniNeural', voice: 'zh-CN-shaanxi-XiaoniNeural', label: '晓妮 · 陕西方言女声' },
   { id: 'ai-free:en-US-AriaNeural', voice: 'en-US-AriaNeural', label: 'Aria · 自然英文女声' },
-  { id: 'ai-free:en-US-GuyNeural', voice: 'en-US-GuyNeural', label: 'Guy · 沉稳英文男声' }
+  { id: 'ai-free:en-US-GuyNeural', voice: 'en-US-GuyNeural', label: 'Guy · 沉稳英文男声' },
+  { id: 'ai-free:zh-CN-YunxiaNeural', voice: 'zh-CN-YunxiaNeural', label: '云夏 · 少年男声' },
+  { id: 'ai-free:zh-HK-HiuMaanNeural', voice: 'zh-HK-HiuMaanNeural', label: '晓曼 · 粤语女声' },
+  { id: 'ai-free:zh-HK-WanLungNeural', voice: 'zh-HK-WanLungNeural', label: '云龙 · 粤语男声' },
+  { id: 'ai-free:zh-TW-YunJheNeural', voice: 'zh-TW-YunJheNeural', label: '云哲 · 台湾男声' },
+  { id: 'ai-free:zh-TW-HsiaoYuNeural', voice: 'zh-TW-HsiaoYuNeural', label: '晓雨 · 台湾女声' },
+  { id: 'ai-free:en-US-AvaMultilingualNeural', voice: 'en-US-AvaMultilingualNeural', label: 'Ava · 中英双语女声（最接近真人）' },
+  { id: 'ai-free:en-US-AndrewMultilingualNeural', voice: 'en-US-AndrewMultilingualNeural', label: 'Andrew · 中英双语男声（最接近真人）' },
+  { id: 'ai-free:en-US-EmmaMultilingualNeural', voice: 'en-US-EmmaMultilingualNeural', label: 'Emma · 中英双语女声' },
+  { id: 'ai-free:en-US-BrianMultilingualNeural', voice: 'en-US-BrianMultilingualNeural', label: 'Brian · 中英双语男声' },
+  { id: 'ai-free:en-AU-WilliamMultilingualNeural', voice: 'en-AU-WilliamMultilingualNeural', label: 'William · 澳洲双语男声' },
+  { id: 'ai-free:en-US-AvaNeural', voice: 'en-US-AvaNeural', label: 'Ava · 英文女声' },
+  { id: 'ai-free:en-US-AndrewNeural', voice: 'en-US-AndrewNeural', label: 'Andrew · 英文男声' },
+  { id: 'ai-free:en-US-EmmaNeural', voice: 'en-US-EmmaNeural', label: 'Emma · 英文女声' },
+  { id: 'ai-free:en-US-BrianNeural', voice: 'en-US-BrianNeural', label: 'Brian · 英文男声' },
+  { id: 'ai-free:en-US-ChristopherNeural', voice: 'en-US-ChristopherNeural', label: 'Christopher · 英文磁性男声' },
+  { id: 'ai-free:en-US-EricNeural', voice: 'en-US-EricNeural', label: 'Eric · 英文男声' },
+  { id: 'ai-free:en-US-MichelleNeural', voice: 'en-US-MichelleNeural', label: 'Michelle · 英文女声' },
+  { id: 'ai-free:en-AU-NatashaNeural', voice: 'en-AU-NatashaNeural', label: 'Natasha · 澳洲女声' },
+  { id: 'ai-free:en-GB-RyanNeural', voice: 'en-GB-RyanNeural', label: 'Ryan · 英式男声' },
+  { id: 'ai-free:en-GB-LibbyNeural', voice: 'en-GB-LibbyNeural', label: 'Libby · 英式女声' },
+  { id: 'ai-free:en-GB-SoniaNeural', voice: 'en-GB-SoniaNeural', label: 'Sonia · 英式女声' }
 ];
 
 const AI_LOCAL_PRESETS = [
@@ -287,44 +310,6 @@ const AI_LOCAL_PRESETS = [
   { id: 'ai-preset:en-emily', label: 'AI Emily · 自然英文女声', lang: 'en', pitch: 1.04, rateScale: 0.98 },
   { id: 'ai-preset:en-daniel', label: 'AI Daniel · 沉稳英文男声', lang: 'en', pitch: 0.92, rateScale: 0.96 }
 ];
-
-const AI_CLOUD_PROVIDERS = {
-  siliconflow: {
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    model: 'FunAudioLLM/CosyVoice2-0.5B',
-    voices: [
-      { id: 'alex', label: 'AI 云端 · 沉稳男声 (Alex)' },
-      { id: 'anna', label: 'AI 云端 · 沉稳女声 (Anna)' },
-      { id: 'bella', label: 'AI 云端 · 情感女声 (Bella)' },
-      { id: 'benjamin', label: 'AI 云端 · 低沉男声 (Benjamin)' },
-      { id: 'charles', label: 'AI 云端 · 磁性男声 (Charles)' },
-      { id: 'claire', label: 'AI 云端 · 温柔女声 (Claire)' },
-      { id: 'david', label: 'AI 云端 · 欢快男声 (David)' },
-      { id: 'diana', label: 'AI 云端 · 清亮女声 (Diana)' }
-    ]
-  },
-  openai: {
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'tts-1',
-    voices: [
-      { id: 'nova', label: 'AI 云端 · 温柔女声 (Nova)' },
-      { id: 'shimmer', label: 'AI 云端 · 清亮女声 (Shimmer)' },
-      { id: 'alloy', label: 'AI 云端 · 中性平衡 (Alloy)' },
-      { id: 'echo', label: 'AI 云端 · 沉稳男声 (Echo)' },
-      { id: 'onyx', label: 'AI 云端 · 深沉男声 (Onyx)' },
-      { id: 'fable', label: 'AI 云端 · 故事播讲 (Fable)' }
-    ]
-  },
-  custom: {
-    baseUrl: '',
-    model: 'tts-1',
-    voices: [
-      { id: 'alloy', label: 'AI 云端 · 默认音色 (alloy)' },
-      { id: 'nova', label: 'AI 云端 · 温柔女声 (nova)' },
-      { id: 'onyx', label: 'AI 云端 · 深沉男声 (onyx)' }
-    ]
-  }
-};
 
 const state = {
   books: [],
@@ -347,13 +332,7 @@ const state = {
   audioEl: new Audio(),
   ttsAudioEl: new Audio(),
   ttsPrefetchCache: new Map(),
-  currentObjectUrl: null,
-  aiConfig: {
-    provider: 'siliconflow',
-    baseUrl: 'https://api.siliconflow.cn/v1',
-    model: 'FunAudioLLM/CosyVoice2-0.5B',
-    apiKey: ''
-  }
+  currentObjectUrl: null
 };
 
 const SPEED_STEPS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -400,12 +379,6 @@ const dom = {
   iconVolOff: document.getElementById('icon-vol-off'),
   volumeSlider: document.getElementById('volume-slider'),
   voiceSelect: document.getElementById('voice-select'),
-  btnAiVoice: document.getElementById('btn-ai-voice'),
-  aiVoiceModal: document.getElementById('ai-voice-modal'),
-  aiProviderSelect: document.getElementById('ai-provider-select'),
-  aiBaseUrl: document.getElementById('ai-base-url'),
-  aiModelName: document.getElementById('ai-model-name'),
-  aiApiKey: document.getElementById('ai-api-key'),
   sidebarLeft: document.getElementById('sidebar-left'),
   sidebarRight: document.getElementById('sidebar-right'),
   backdrop: document.getElementById('backdrop'),
@@ -435,7 +408,7 @@ function loadSettings() {
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
     if (typeof saved.volume === 'number') state.volume = saved.volume;
-    if (saved.aiConfig) state.aiConfig = { ...state.aiConfig, ...saved.aiConfig };
+    if (typeof saved.selectedVoiceURI === 'string' && saved.selectedVoiceURI.startsWith('ai-cloud:')) state.selectedVoiceURI = '';
   } catch (_) {
     // Ignore malformed settings
   }
@@ -451,8 +424,7 @@ function saveSettings() {
       fontSize: state.fontSize,
       selectedVoiceURI: state.selectedVoiceURI,
       activeBookId: state.activeBookId,
-      listenSeconds: state.listenSeconds,
-      aiConfig: state.aiConfig
+      listenSeconds: state.listenSeconds
     })
   );
 }
@@ -569,21 +541,6 @@ function populateVoices() {
     aiPresetGroup.appendChild(opt);
   });
   dom.voiceSelect.appendChild(aiPresetGroup);
-
-  // 2. 云端超拟真 AI 音色（SiliconFlow / OpenAI / 自定义）
-  const providerMeta = AI_CLOUD_PROVIDERS[state.aiConfig.provider] || AI_CLOUD_PROVIDERS.siliconflow;
-  const hasKey = Boolean(state.aiConfig.apiKey && state.aiConfig.apiKey.trim());
-  const cloudGroup = document.createElement('optgroup');
-  cloudGroup.label = hasKey ? '☁️ 云端超拟真 AI 音色（已就绪）' : '☁️ 云端超拟真 AI 音色（点击配置 Key）';
-  providerMeta.voices.forEach((cv) => {
-    const val = `ai-cloud:${cv.id}`;
-    const opt = document.createElement('option');
-    opt.value = val;
-    opt.textContent = hasKey ? cv.label : `${cv.label} [需配置]`;
-    if (val === state.selectedVoiceURI) opt.selected = true;
-    cloudGroup.appendChild(opt);
-  });
-  dom.voiceSelect.appendChild(cloudGroup);
 
   // 3. 系统中文音色
   if (zhVoices.length) {
@@ -941,7 +898,7 @@ function startPlayback() {
   if (!book) return;
 
   if (book.type === 'tts') {
-    const isCloud = state.selectedVoiceURI.startsWith('ai-cloud:');
+    const isCloud = state.selectedVoiceURI.startsWith('ai-free:');
     if (!isCloud && !('speechSynthesis' in window)) {
       showToast('当前浏览器不支持系统语音朗读');
       return;
@@ -1002,18 +959,6 @@ async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
   }
   state.ttsPrefetchCache.set(cacheKey, url);
   return url;
-}
-
-function fetchCloudTTSUrl(text, voiceId) {
-  const { baseUrl, model, apiKey } = state.aiConfig;
-  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
-  const cacheKey = `${cleanBase}|${model}|${voiceId}|${state.speed}|${text}`;
-  return fetchTTSUrl(
-    `${cleanBase}/audio/speech`,
-    { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey.trim()}` },
-    { model, input: text, voice: voiceId, speed: state.speed, response_format: 'mp3' },
-    cacheKey
-  );
 }
 
 function fetchFreeAiTTSUrl(text, voiceId) {
@@ -1090,27 +1035,6 @@ async function speakFromSentence(index) {
     }
   }
 
-  // 1. 自定义云端 AI 音色播放分支
-  if (state.selectedVoiceURI.startsWith('ai-cloud:')) {
-    const voiceId = state.selectedVoiceURI.replace('ai-cloud:', '');
-    if (state.aiConfig.apiKey && state.aiConfig.apiKey.trim()) {
-      try {
-        const audioUrl = await fetchCloudTTSUrl(text, voiceId);
-        if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-        if (index + 1 < state.sentences.length) {
-          fetchCloudTTSUrl(state.sentences[index + 1], voiceId).catch(() => {});
-        }
-        await playAudioBlobUrl(audioUrl, currentSession, index);
-        return;
-      } catch (err) {
-        if (currentSession !== state.ttsSessionId) return;
-        showToast(`云端 AI 音色请求失败 (${err.message})，已切换本地朗读`);
-      }
-    } else {
-      showToast('请先配置云端 AI 音色 API Key，已暂用本地朗读');
-    }
-  }
-
   // 本地 Web Speech API（含 AI 风格调校预设与系统音色）
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.volume = state.isMuted ? 0 : state.volume;
@@ -1127,7 +1051,7 @@ async function speakFromSentence(index) {
     return state.voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix));
   };
 
-  if (state.selectedVoiceURI && !preset && !state.selectedVoiceURI.startsWith('ai-cloud:')) {
+  if (state.selectedVoiceURI && !preset && !state.selectedVoiceURI.startsWith('ai-free:')) {
     const chosen = state.voices.find((v) => v.voiceURI === state.selectedVoiceURI);
     utterance.voice = chosen || pickAutoVoice();
   } else {
@@ -1284,7 +1208,7 @@ setInterval(() => {
 }, 5000);
 
 /* ==========================================================================
-   Importing Books (TXT, MD, MP3, M4A, M4B, WAV) & Deleting
+   Importing Books (TXT, MD, EPUB, MP3, M4A, M4B, WAV) & Deleting
    ========================================================================== */
 
 async function handleFilesImport(fileList) {
@@ -1293,6 +1217,34 @@ async function handleFilesImport(fileList) {
 
   const textFiles = files.filter((f) => /\.(txt|md)$/i.test(f.name) || f.type.startsWith('text/'));
   const audioFiles = files.filter((f) => /\.(mp3|m4a|m4b|wav|ogg)$/i.test(f.name) || f.type.startsWith('audio/'));
+
+  const epubFiles = files.filter((f) => /\.epub$/i.test(f.name) || f.type === 'application/epub+zip');
+  const pdfFiles = files.filter((f) => /\.pdf$/i.test(f.name));
+  if (pdfFiles.length) showToast('暂不支持 PDF，请下载 EPUB 或 TXT 版本');
+
+  for (const file of epubFiles) {
+    try {
+      showToast(`正在解析《${file.name}》…`);
+      const parsed = await parseEpub(file);
+      const book = {
+        id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: parsed.title,
+        author: parsed.author || 'EPUB 导入',
+        type: 'tts',
+        coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+        createdAt: Date.now(),
+        progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 },
+        bookmarks: [],
+        chapters: parsed.chapters
+      };
+      await dbPutBook(book);
+      state.books.push(book);
+      await selectBook(book.id, false);
+    } catch (err) {
+      showToast(`EPUB 导入失败：${err.message}`);
+      return;
+    }
+  }
 
   for (const file of textFiles) {
     const content = await file.text();
@@ -1447,13 +1399,6 @@ function wireEvents() {
   // Voice select
   dom.voiceSelect.addEventListener('change', (e) => {
     const val = e.target.value;
-    if (val.startsWith('ai-cloud:') && !(state.aiConfig.apiKey && state.aiConfig.apiKey.trim())) {
-      state.selectedVoiceURI = val;
-      saveSettings();
-      openAiVoiceModal();
-      showToast('请先填写 API Key 以启用云端 AI 音色');
-      return;
-    }
     state.selectedVoiceURI = val;
     saveSettings();
     const book = getActiveBook();
@@ -1595,75 +1540,24 @@ function wireEvents() {
     });
   });
 
-  // AI Voice modal
-  const openAiVoiceModal = () => {
-    dom.aiProviderSelect.value = state.aiConfig.provider || 'siliconflow';
-    dom.aiBaseUrl.value = state.aiConfig.baseUrl || '';
-    dom.aiModelName.value = state.aiConfig.model || '';
-    dom.aiApiKey.value = state.aiConfig.apiKey || '';
-    dom.aiVoiceModal.hidden = false;
+  // Z-Library 导入：打开用户自己的镜像站搜索，下载后再用文件选择器导入
+  const zlibInput = document.getElementById('zlib-domain');
+  const zlibQuery = document.getElementById('zlib-query');
+  try { zlibInput.value = localStorage.getItem('moyun_zlib_domain') || ''; } catch (_) {}
+  const openZlib = () => {
+    let domain = zlibInput.value.trim().replace(/\/+$/, '');
+    if (!domain) { showToast('请先填写你自己的 Z-Library 镜像地址'); zlibInput.focus(); return; }
+    if (!/^https?:\/\//i.test(domain)) domain = `https://${domain}`;
+    try { localStorage.setItem('moyun_zlib_domain', domain); } catch (_) {}
+    const q = zlibQuery.value.trim();
+    window.open(q ? `${domain}/s/${encodeURIComponent(q)}` : domain, '_blank', 'noopener');
+    showToast('下载 EPUB/TXT 后，回到这里选择文件导入');
   };
-  window.openAiVoiceModal = openAiVoiceModal;
-
-  dom.btnAiVoice.addEventListener('click', openAiVoiceModal);
-  document.getElementById('btn-close-ai-voice').addEventListener('click', () => {
-    dom.aiVoiceModal.hidden = true;
-  });
-
-  dom.aiProviderSelect.addEventListener('change', (e) => {
-    const p = AI_CLOUD_PROVIDERS[e.target.value];
-    if (p) {
-      if (p.baseUrl) dom.aiBaseUrl.value = p.baseUrl;
-      if (p.model) dom.aiModelName.value = p.model;
-    }
-  });
-
-  document.getElementById('btn-save-ai-voice').addEventListener('click', () => {
-    state.aiConfig = {
-      provider: dom.aiProviderSelect.value,
-      baseUrl: dom.aiBaseUrl.value.trim(),
-      model: dom.aiModelName.value.trim(),
-      apiKey: dom.aiApiKey.value.trim()
-    };
-    saveSettings();
-    populateVoices();
-    if (state.aiConfig.apiKey && !state.selectedVoiceURI.startsWith('ai-cloud:')) {
-      const firstCloud = AI_CLOUD_PROVIDERS[state.aiConfig.provider]?.voices[0]?.id;
-      if (firstCloud) {
-        state.selectedVoiceURI = `ai-cloud:${firstCloud}`;
-        dom.voiceSelect.value = state.selectedVoiceURI;
-        saveSettings();
-      }
-    }
-    dom.aiVoiceModal.hidden = true;
-    showToast(state.aiConfig.apiKey ? '云端 AI 音色已保存并启用' : '已保存配置');
-  });
-
-  document.getElementById('btn-test-ai-voice').addEventListener('click', async () => {
-    const tempCfg = {
-      provider: dom.aiProviderSelect.value,
-      baseUrl: dom.aiBaseUrl.value.trim(),
-      model: dom.aiModelName.value.trim(),
-      apiKey: dom.aiApiKey.value.trim()
-    };
-    if (!tempCfg.apiKey) {
-      showToast('请先输入 API Key');
-      return;
-    }
-    state.aiConfig = tempCfg;
-    const voiceId = AI_CLOUD_PROVIDERS[tempCfg.provider]?.voices[0]?.id || 'alloy';
-    try {
-      showToast('正在合成测试语音…');
-      const url = await fetchCloudTTSUrl('你好，这是墨韵听书的云端 AI 音色试听。', voiceId);
-      state.ttsAudioEl.src = url;
-      await state.ttsAudioEl.play();
-    } catch (err) {
-      showToast(`试听失败：${err.message}`);
-    }
-  });
+  document.getElementById('btn-open-zlib').addEventListener('click', openZlib);
+  zlibQuery.addEventListener('keydown', (e) => { if (e.key === 'Enter') openZlib(); });
 
   // Close modals on backdrop click
-  [dom.importModal, dom.timerModal, dom.aiVoiceModal].forEach((modal) => {
+  [dom.importModal, dom.timerModal].forEach((modal) => {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) modal.hidden = true;
     });
@@ -1748,7 +1642,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=6').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=7').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

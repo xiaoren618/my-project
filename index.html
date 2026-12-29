@@ -182,7 +182,6 @@
               <select id="voice-select" class="voice-select" aria-label="选择朗读音色" title="选择朗读音色">
                 <option value="">系统默认音色</option>
               </select>
-              <button class="control-pill" id="btn-ai-voice" title="配置云端 AI 音色">✨ AI 音色</button>
             </div>
           </div>
         </section>
@@ -222,8 +221,17 @@
           <div class="drop-zone" id="drop-zone">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <p>拖拽文件到这里，或点击选择文件</p>
-            <span class="drop-hint">支持 .txt / .md 电子书（自动分章），或 .mp3 / .m4a / .m4b / .wav 音频（可多选合集）</span>
-            <input type="file" id="file-input" multiple accept=".txt,.md,.mp3,.m4a,.m4b,.wav,.ogg,audio/*,text/plain,text/markdown" hidden />
+            <span class="drop-hint">支持 .epub / .txt / .md 电子书（自动分章），或 .mp3 / .m4a / .m4b / .wav 音频（可多选合集）</span>
+            <input type="file" id="file-input" multiple accept=".epub,application/epub+zip,.txt,.md,.mp3,.m4a,.m4b,.wav,.ogg,audio/*,text/plain,text/markdown" hidden />
+          </div>
+
+          <div class="divider-text"><span>Z-Library 导入</span></div>
+
+          <div class="paste-form zlib-box">
+            <input type="url" id="zlib-domain" placeholder="你的 Z-Library 镜像地址（如 https://z-lib.xx）" class="text-input" inputmode="url" autocomplete="off" />
+            <input type="search" id="zlib-query" placeholder="搜索书名 / 作者（可选）" class="text-input" />
+            <button class="ghost-btn full-width" id="btn-open-zlib" type="button">前往 Z-Library 查找并下载</button>
+            <p class="hint-text">在 Z-Library 登录并下载 EPUB / TXT 后，回到这里点上方虚线框选择该文件即可自动分章听书。请仅导入你有权使用的书籍。</p>
           </div>
 
           <div class="divider-text"><span>或直接粘贴文本</span></div>
@@ -254,45 +262,6 @@
           <button class="timer-option" data-minutes="45">45 分钟后停止</button>
           <button class="timer-option" data-minutes="60">60 分钟后停止</button>
           <button class="timer-option" data-minutes="-1">播完当前章节后停止</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- AI Voice Config Modal -->
-    <div class="modal-overlay" id="ai-voice-modal" hidden role="dialog" aria-modal="true" aria-labelledby="ai-voice-modal-title">
-      <div class="modal-card">
-        <div class="modal-header">
-          <h2 id="ai-voice-modal-title">✨ 云端超拟真 AI 音色设置</h2>
-          <button class="icon-btn" id="btn-close-ai-voice" aria-label="关闭">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          </button>
-        </div>
-        <div class="modal-body">
-          <p class="hint-text" style="margin-bottom: 12px;">
-            配置后可在音色下拉菜单中直接使用超拟真中文/英文 AI 语音（密钥仅保存在本地浏览器）。
-          </p>
-          <div class="paste-form">
-            <label class="form-label" for="ai-provider-select">服务商预设</label>
-            <select id="ai-provider-select" class="text-input">
-              <option value="siliconflow">硅基流动 SiliconFlow (CosyVoice2 · 中文超拟真)</option>
-              <option value="openai">OpenAI TTS (tts-1)</option>
-              <option value="custom">自定义 OpenAI 兼容接口</option>
-            </select>
-
-            <label class="form-label" for="ai-base-url">API Base URL</label>
-            <input type="url" id="ai-base-url" class="text-input" placeholder="https://api.siliconflow.cn/v1" />
-
-            <label class="form-label" for="ai-model-name">模型名称 (Model)</label>
-            <input type="text" id="ai-model-name" class="text-input" placeholder="FunAudioLLM/CosyVoice2-0.5B" />
-
-            <label class="form-label" for="ai-api-key">API Key</label>
-            <input type="password" id="ai-api-key" class="text-input" placeholder="sk-..." autocomplete="off" />
-
-            <div class="modal-actions-row">
-              <button class="ghost-btn" id="btn-test-ai-voice" type="button">试听测试</button>
-              <button class="primary-btn" id="btn-save-ai-voice" type="button" style="flex: 1;">保存并启用 AI 音色</button>
-            </div>
-          </div>
         </div>
       </div>
     </div>

@@ -1284,3 +1284,6 @@ input[type="range"]::-webkit-slider-thumb:hover {
     display: none;
   }
 }
+
+.ghost-btn.full-width { width: 100%; }
+.zlib-box .hint-text { margin: 4px 0 0; font-size: 12px; line-height: 1.5; opacity: 0.75; }

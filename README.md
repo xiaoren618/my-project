@@ -31,3 +31,10 @@ python3 -m http.server 4173
 ```bash
 npm test
 ```
+
+## 导入书籍
+- 支持 `.epub` / `.txt` / `.md`（自动分章）与 `.mp3/.m4a/.m4b/.wav` 有声书。
+- Z-Library：在导入窗口填写你自己的镜像地址，跳转下载 EPUB/TXT 后再导入。本应用不抓取、不绕过任何登录或验证；请仅导入你有权使用的书籍。
+
+## 真人 AI 音色
+通过免费 Edge-TTS 代理（`tts-proxy/`，基于 GitHub 开源项目 rany2/edge-tts）提供 30+ 中/英/粤/台湾及中英双语神经音色，无需 API Key。
