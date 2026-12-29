@@ -1,2 +1,33 @@
-# my-project
-Project repository configured with daily automated build and test checks.
+# 墨韵听书 (MoYun Audio) — iOS & macOS 听书 App
+
+专为 **iOS（Safari / 添加到主屏幕 PWA）** 与 **macOS（桌面浏览器 / 独立窗口 App）** 打造的沉浸式开源听书与有声书阅读器。
+
+## 核心功能
+
+- **双引擎听书**：
+  - **文本 TTS 听书**：支持导入 `.txt` / `.md` 电子书或直接粘贴文本，自动识别章节（如 `第X章`、`Chapter X`、Markdown 标题），使用系统语音逐句高亮同步朗读，支持切换音色、语速（`0.75x ~ 2.0x`）与自动连播下一章。
+  - **本地有声书播放**：支持导入单个或多个 `.mp3` / `.m4a` / `.m4b` / `.wav` / `.ogg` 音频文件，自动按集数排序。
+- **iOS & macOS 原生体验**：
+  - **PWA 独立运行**：支持 iOS Safari「分享 → 添加到主屏幕」以及 macOS Chrome/Safari 安装为独立桌面应用，适配刘海屏安全区。
+  - **Media Session 锁屏控制**：在 iOS 锁屏界面、控制中心、macOS 菜单栏及耳机线控上直接控制播放/暂停与上下章。
+  - **macOS 快捷键**：`空格` 播放/暂停，`←` / `→` 快退/快进（或上一句/下一句），`[` / `]` 切换章节。
+- **护眼阅读与辅助**：
+  - 三套主题：**温暖纸张**、**清新浅色**、**静谧深色**。
+  - **睡眠定时**：15 / 30 / 45 / 60 分钟或「播完当前章节后停止」。
+  - **离线本地持久化**：书籍、音频、听书进度、书签与累计听书时长均保存在浏览器 `IndexedDB` 与 `localStorage` 中。
+
+## 本地运行
+
+```bash
+npm run dev
+# 或
+python3 -m http.server 4173
+```
+
+然后在浏览器访问 `http://localhost:4173`。
+
+## 验证测试
+
+```bash
+npm test
+```
