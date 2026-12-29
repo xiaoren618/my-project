@@ -1334,6 +1334,9 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .zlib-book-meta { font-size: 12px; opacity: 0.72; margin-top: 2px; }
 .zlib-import-btn { padding: 5px 10px; font-size: 12px; flex-shrink: 0; }
 
+[hidden] { display: none !important; }
+#btn-install-app { white-space: nowrap; flex-shrink: 0; }
+
 @media (max-width: 600px) {
   .zlib-credentials-row { grid-template-columns: 1fr; }
   #btn-install-app { padding: 5px 8px; font-size: 12px; }
