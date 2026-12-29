@@ -733,6 +733,25 @@ input[type="range"]::-webkit-slider-thumb:hover {
   gap: 8px;
 }
 
+.volume-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.volume-control .icon-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.volume-slider {
+  width: 68px;
+  height: 4px;
+}
+
 .control-pill {
   display: inline-flex;
   align-items: center;

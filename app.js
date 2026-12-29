@@ -264,10 +264,12 @@ function formatSeconds(sec) {
    ========================================================================== */
 
 const AI_LOCAL_PRESETS = [
-  { id: 'ai-preset:warm-female', label: 'AI 温柔女声（沉浸听书）', pitch: 1.08, rateScale: 0.96 },
-  { id: 'ai-preset:calm-male', label: 'AI 沉稳男声（夜读旁白）', pitch: 0.80, rateScale: 0.94 },
-  { id: 'ai-preset:storyteller', label: 'AI 故事播讲（抑扬顿挫）', pitch: 1.03, rateScale: 1.02 },
-  { id: 'ai-preset:crisp-news', label: 'AI 清亮朗读（高效速听）', pitch: 1.06, rateScale: 1.15 }
+  { id: 'ai-preset:zh-xiaoqing', label: 'AI 晓晴 · 知性女声（自然听书）', lang: 'zh', pitch: 1.03, rateScale: 0.96 },
+  { id: 'ai-preset:zh-zimo', label: 'AI 子墨 · 温润男声（夜读旁白）', lang: 'zh', pitch: 0.92, rateScale: 0.94 },
+  { id: 'ai-preset:zh-waner', label: 'AI 婉儿 · 故事说书（轻柔舒缓）', lang: 'zh', pitch: 1.05, rateScale: 0.90 },
+  { id: 'ai-preset:zh-chenxi', label: 'AI 晨曦 · 活力朗读（高效速听）', lang: 'zh', pitch: 1.02, rateScale: 1.12 },
+  { id: 'ai-preset:en-emily', label: 'AI Emily · 自然英文女声', lang: 'en', pitch: 1.04, rateScale: 0.98 },
+  { id: 'ai-preset:en-daniel', label: 'AI Daniel · 沉稳英文男声', lang: 'en', pitch: 0.92, rateScale: 0.96 }
 ];
 
 const AI_CLOUD_PROVIDERS = {
@@ -318,6 +320,8 @@ const state = {
   voices: [],
   selectedVoiceURI: '',
   speed: 1.0,
+  volume: 1.0,
+  isMuted: false,
   fontSize: 19,
   theme: 'paper',
   listenSeconds: 0,
@@ -375,6 +379,10 @@ const dom = {
   btnSpeed: document.getElementById('btn-speed'),
   btnTimer: document.getElementById('btn-timer'),
   timerLabel: document.getElementById('timer-label'),
+  btnMute: document.getElementById('btn-mute'),
+  iconVolOn: document.getElementById('icon-vol-on'),
+  iconVolOff: document.getElementById('icon-vol-off'),
+  volumeSlider: document.getElementById('volume-slider'),
   voiceSelect: document.getElementById('voice-select'),
   btnAiVoice: document.getElementById('btn-ai-voice'),
   aiVoiceModal: document.getElementById('ai-voice-modal'),
@@ -410,6 +418,7 @@ function loadSettings() {
     if (saved.selectedVoiceURI) state.selectedVoiceURI = saved.selectedVoiceURI;
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
+    if (typeof saved.volume === 'number') state.volume = saved.volume;
     if (saved.aiConfig) state.aiConfig = { ...state.aiConfig, ...saved.aiConfig };
   } catch (_) {
     // Ignore malformed settings
@@ -422,6 +431,7 @@ function saveSettings() {
     JSON.stringify({
       theme: state.theme,
       speed: state.speed,
+      volume: state.volume,
       fontSize: state.fontSize,
       selectedVoiceURI: state.selectedVoiceURI,
       activeBookId: state.activeBookId,
@@ -429,6 +439,20 @@ function saveSettings() {
       aiConfig: state.aiConfig
     })
   );
+}
+
+function applyVolume(vol, muted = state.isMuted) {
+  state.volume = Math.max(0, Math.min(1, vol));
+  state.isMuted = muted;
+  const effective = state.isMuted ? 0 : state.volume;
+  state.audioEl.volume = effective;
+  state.ttsAudioEl.volume = effective;
+  if (dom.volumeSlider) dom.volumeSlider.value = String(effective);
+  if (dom.iconVolOn && dom.iconVolOff) {
+    dom.iconVolOn.style.display = effective === 0 ? 'none' : 'block';
+    dom.iconVolOff.style.display = effective === 0 ? 'block' : 'none';
+  }
+  saveSettings();
 }
 
 let toastTimer = null;
@@ -1022,6 +1046,7 @@ async function speakFromSentence(index) {
 
   // 本地 Web Speech API（含 AI 风格调校预设与系统音色）
   const utterance = new SpeechSynthesisUtterance(text);
+  utterance.volume = state.isMuted ? 0 : state.volume;
   const preset = AI_LOCAL_PRESETS.find((p) => p.id === state.selectedVoiceURI);
   if (preset) {
     utterance.pitch = preset.pitch;
@@ -1030,18 +1055,16 @@ async function speakFromSentence(index) {
     utterance.rate = state.speed;
   }
 
-  const pickAutoVoice = () => {
-    const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-    return state.voices.find((v) =>
-      hasChinese ? v.lang.toLowerCase().startsWith('zh') : v.lang.toLowerCase().startsWith('en')
-    );
+  const pickAutoVoice = (forcedLang) => {
+    const targetPrefix = forcedLang || (/[\u4e00-\u9fa5]/.test(text) ? 'zh' : 'en');
+    return state.voices.find((v) => v.lang.toLowerCase().startsWith(targetPrefix));
   };
 
   if (state.selectedVoiceURI && !preset && !state.selectedVoiceURI.startsWith('ai-cloud:')) {
     const chosen = state.voices.find((v) => v.voiceURI === state.selectedVoiceURI);
     utterance.voice = chosen || pickAutoVoice();
   } else {
-    const autoVoice = pickAutoVoice();
+    const autoVoice = pickAutoVoice(preset?.lang);
     if (autoVoice) utterance.voice = autoVoice;
   }
 
@@ -1579,6 +1602,20 @@ function wireEvents() {
     });
   });
 
+  // Volume & Mute controls
+  dom.volumeSlider.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    applyVolume(val, val === 0);
+  });
+
+  dom.btnMute.addEventListener('click', () => {
+    if (state.isMuted || state.volume === 0) {
+      applyVolume(state.volume > 0 ? state.volume : 0.8, false);
+    } else {
+      applyVolume(state.volume, true);
+    }
+  });
+
   // macOS Keyboard Shortcuts
   document.addEventListener('keydown', (e) => {
     const tag = (e.target?.tagName || '').toLowerCase();
@@ -1593,6 +1630,12 @@ function wireEvents() {
     } else if (e.code === 'ArrowRight') {
       e.preventDefault();
       skipStep(1);
+    } else if (e.code === 'ArrowUp') {
+      e.preventDefault();
+      applyVolume(state.volume + 0.1, false);
+    } else if (e.code === 'ArrowDown') {
+      e.preventDefault();
+      applyVolume(state.volume - 0.1, state.volume - 0.1 <= 0);
     } else if (e.key === '[') {
       const book = getActiveBook();
       if (book) jumpToChapter((book.progress.chapterIndex || 0) - 1, state.isPlaying);
@@ -1611,6 +1654,7 @@ async function init() {
   loadSettings();
   applyTheme(state.theme);
   applyFontSize(state.fontSize);
+  applyVolume(state.volume, state.isMuted);
   dom.btnSpeed.textContent = `${state.speed}x`;
   updateListenStatsUI();
 
@@ -1637,7 +1681,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=4').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=5').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
