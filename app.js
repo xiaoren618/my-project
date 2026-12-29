@@ -418,36 +418,61 @@ function updateListenStatsUI() {
 
 function populateVoices() {
   if (!('speechSynthesis' in window)) return;
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return;
+  const rawVoices = window.speechSynthesis.getVoices();
+  if (!rawVoices.length) return;
 
-  // Prioritize Chinese and English voices at the top
-  const sorted = [...voices].sort((a, b) => {
-    const score = (v) => {
-      if (v.lang.startsWith('zh')) return 0;
-      if (v.lang.startsWith('en')) return 1;
-      return 2;
-    };
-    return score(a) - score(b);
-  });
+  const normLang = (v) => (v.lang || '').toLowerCase().replace('_', '-');
+  const isZh = (v) => normLang(v).startsWith('zh');
+  const isEn = (v) => normLang(v).startsWith('en');
 
-  state.voices = sorted;
+  // 只保留中文和英文音色
+  const filtered = rawVoices.filter((v) => isZh(v) || isEn(v));
+
+  const qualityScore = (v) => {
+    const n = (v.name || '').toLowerCase();
+    let s = 0;
+    if (n.includes('natural') || n.includes('neural') || n.includes('online')) s += 3;
+    if (n.includes('enhanced') || n.includes('premium') || n.includes('siri')) s += 2;
+    if (normLang(v) === 'zh-cn') s += 1;
+    return -s;
+  };
+
+  const zhVoices = filtered.filter(isZh).sort((a, b) => qualityScore(a) - qualityScore(b));
+  const enVoices = filtered.filter(isEn).sort((a, b) => qualityScore(a) - qualityScore(b));
+
+  state.voices = [...zhVoices, ...enVoices];
   dom.voiceSelect.innerHTML = '';
 
   const defaultOpt = document.createElement('option');
   defaultOpt.value = '';
-  defaultOpt.textContent = '自动匹配音色';
+  defaultOpt.textContent = `自动匹配（中 ${zhVoices.length} / 英 ${enVoices.length}）`;
   dom.voiceSelect.appendChild(defaultOpt);
 
-  sorted.forEach((v) => {
-    const opt = document.createElement('option');
-    opt.value = v.voiceURI;
-    opt.textContent = `${v.name} (${v.lang})`;
-    if (v.voiceURI === state.selectedVoiceURI) {
-      opt.selected = true;
-    }
-    dom.voiceSelect.appendChild(opt);
-  });
+  if (zhVoices.length) {
+    const zhGroup = document.createElement('optgroup');
+    zhGroup.label = `中文音色 (${zhVoices.length})`;
+    zhVoices.forEach((v) => {
+      const opt = document.createElement('option');
+      opt.value = v.voiceURI;
+      opt.textContent = `${v.name} (${v.lang})`;
+      if (v.voiceURI === state.selectedVoiceURI) opt.selected = true;
+      zhGroup.appendChild(opt);
+    });
+    dom.voiceSelect.appendChild(zhGroup);
+  }
+
+  if (enVoices.length) {
+    const enGroup = document.createElement('optgroup');
+    enGroup.label = `英文音色 (${enVoices.length})`;
+    enVoices.forEach((v) => {
+      const opt = document.createElement('option');
+      opt.value = v.voiceURI;
+      opt.textContent = `${v.name} (${v.lang})`;
+      if (v.voiceURI === state.selectedVoiceURI) opt.selected = true;
+      enGroup.appendChild(opt);
+    });
+    dom.voiceSelect.appendChild(enGroup);
+  }
 }
 
 /* ==========================================================================
@@ -760,8 +785,9 @@ function updateAudioProgressUI() {
 
 function setPlayingUI(playing) {
   state.isPlaying = playing;
-  dom.iconPlay.hidden = playing;
-  dom.iconPause.hidden = !playing;
+  dom.btnPlayPause.classList.toggle('playing', playing);
+  dom.btnPlayPause.setAttribute('aria-pressed', String(playing));
+  dom.btnPlayPause.title = playing ? '暂停 (空格)' : '播放 (空格)';
   dom.headerStatusDot.classList.toggle('playing', playing);
   dom.audioWaveform.classList.toggle('playing', playing);
   if ('mediaSession' in navigator) {
@@ -1340,6 +1366,8 @@ async function init() {
   if ('speechSynthesis' in window) {
     populateVoices();
     window.speechSynthesis.onvoiceschanged = populateVoices;
+    setTimeout(populateVoices, 400);
+    setTimeout(populateVoices, 1200);
   }
 
   let books = await dbGetAllBooks();
