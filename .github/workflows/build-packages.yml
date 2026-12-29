@@ -98,7 +98,7 @@ jobs:
             "main": "main.js"
           }
           EOF
-          npx --yes @electron/packager@18 mac-app "MoYunAudio" --platform=darwin --arch=arm64,x64 --out=mac-out --overwrite
+          npx --yes @electron/packager@18 mac-app "MoYunAudio" --platform=darwin --arch=arm64,x64 --electron-version=33.2.1 --out=mac-out --overwrite
           cd mac-out
           zip -qry ../MoYunAudio-macOS-arm64.zip MoYunAudio-darwin-arm64
           zip -qry ../MoYunAudio-macOS-intel.zip MoYunAudio-darwin-x64
