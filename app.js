@@ -239,7 +239,16 @@ function splitIntoParagraphsAndSentences(text) {
 
   for (const para of paragraphs) {
     const rawPieces = para.match(/[^。！？.!?\n]+[。！？.!?\n”"’']*/g) || [para];
-    const cleanPieces = rawPieces.map((s) => s.trim()).filter(Boolean);
+    const cleanPieces = [];
+    for (const raw of rawPieces) {
+      const s = raw.trim();
+      if (!s) continue;
+      if (!/[\u4e00-\u9fa5a-zA-Z0-9]/.test(s) && cleanPieces.length) {
+        cleanPieces[cleanPieces.length - 1] += s;
+      } else {
+        cleanPieces.push(s);
+      }
+    }
     const indices = [];
     for (const piece of cleanPieces) {
       indices.push(allSentences.length);
@@ -340,6 +349,7 @@ const state = {
   audioEl: new Audio(),
   ttsAudioEl: new Audio(),
   ttsPrefetchCache: new Map(),
+  ttsInFlight: new Map(),
   currentObjectUrl: null
 };
 
@@ -446,10 +456,14 @@ function applyVolume(vol, muted = state.isMuted) {
   state.volume = Math.max(0, Math.min(1, vol));
   state.isMuted = muted;
   const effective = state.isMuted ? 0 : state.volume;
+  const pct = Math.round(effective * 100);
   state.audioEl.volume = effective;
   state.ttsAudioEl.volume = effective;
-  if (dom.volumeSlider) dom.volumeSlider.value = String(effective);
-  if (dom.volumePct) dom.volumePct.textContent = `${Math.round(effective * 100)}%`;
+  if (dom.volumeSlider) {
+    dom.volumeSlider.value = String(pct);
+    dom.volumeSlider.style.setProperty('--vol-pct', `${pct}%`);
+  }
+  if (dom.volumePct) dom.volumePct.textContent = `${pct}%`;
   if (dom.iconVolOn && dom.iconVolOff) {
     dom.iconVolOn.style.display = effective === 0 ? 'none' : 'block';
     dom.iconVolOff.style.display = effective === 0 ? 'block' : 'none';
@@ -472,6 +486,9 @@ function applyTheme(theme) {
   dom.html.setAttribute('data-theme', theme);
   const themeColors = {
     paper: '#fbf8f1',
+    parchment: '#f2e5cb',
+    sage: '#e5efe4',
+    sky: '#e8f1f8',
     light: '#ffffff',
     dark: '#181b20'
   };
@@ -967,23 +984,35 @@ async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
   if (state.ttsPrefetchCache.has(cacheKey)) {
     return state.ttsPrefetchCache.get(cacheKey);
   }
-  const resp = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body)
-  });
-  if (!resp.ok) {
-    throw new Error(`HTTP ${resp.status}`);
+  if (state.ttsInFlight.has(cacheKey)) {
+    return state.ttsInFlight.get(cacheKey);
   }
-  const blob = await resp.blob();
-  const url = URL.createObjectURL(blob);
-  if (state.ttsPrefetchCache.size > 16) {
-    const firstKey = state.ttsPrefetchCache.keys().next().value;
-    URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
-    state.ttsPrefetchCache.delete(firstKey);
+  const promise = (async () => {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    if (state.ttsPrefetchCache.size > 24) {
+      const firstKey = state.ttsPrefetchCache.keys().next().value;
+      URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
+      state.ttsPrefetchCache.delete(firstKey);
+    }
+    state.ttsPrefetchCache.set(cacheKey, url);
+    return url;
+  })();
+
+  state.ttsInFlight.set(cacheKey, promise);
+  try {
+    return await promise;
+  } finally {
+    state.ttsInFlight.delete(cacheKey);
   }
-  state.ttsPrefetchCache.set(cacheKey, url);
-  return url;
 }
 
 function fetchFreeAiTTSUrl(text, voiceId) {
@@ -1033,25 +1062,24 @@ async function speakFromSentence(index) {
   const isAutoMatch = !state.selectedVoiceURI;
   const isFreeAi = state.selectedVoiceURI.startsWith('ai-free:');
   if (isAutoMatch || isFreeAi) {
-    const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-    const voiceId = isFreeAi
-      ? state.selectedVoiceURI.replace('ai-free:', '')
-      : hasChinese
-        ? 'zh-CN-XiaoxiaoNeural'
-        : 'en-US-AriaNeural';
+    const pickVoice = (t) =>
+      isFreeAi
+        ? state.selectedVoiceURI.replace('ai-free:', '')
+        : /[\u4e00-\u9fa5]/.test(t)
+          ? 'zh-CN-XiaoxiaoNeural'
+          : 'en-US-AriaNeural';
+
+    // 提前预取后 3 句，避免短句/问句后出现等待卡顿
+    for (let offset = 1; offset <= 3; offset++) {
+      if (index + offset < state.sentences.length) {
+        const nextText = state.sentences[index + offset];
+        fetchFreeAiTTSUrl(nextText, pickVoice(nextText)).catch(() => {});
+      }
+    }
 
     try {
-      const audioUrl = await fetchFreeAiTTSUrl(text, voiceId);
+      const audioUrl = await fetchFreeAiTTSUrl(text, pickVoice(text));
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-      if (index + 1 < state.sentences.length) {
-        const nextText = state.sentences[index + 1];
-        const nextVoice = isFreeAi
-          ? voiceId
-          : /[\u4e00-\u9fa5]/.test(nextText)
-            ? 'zh-CN-XiaoxiaoNeural'
-            : 'en-US-AriaNeural';
-        fetchFreeAiTTSUrl(nextText, nextVoice).catch(() => {});
-      }
       await playAudioBlobUrl(audioUrl, currentSession, index);
       return;
     } catch (_) {
@@ -1406,19 +1434,47 @@ function wireEvents() {
   document.getElementById('btn-skip-back').addEventListener('click', () => skipStep(-1));
   document.getElementById('btn-skip-forward').addEventListener('click', () => skipStep(1));
 
-  // Speed toggle
-  dom.btnSpeed.addEventListener('click', () => {
-    const curIdx = SPEED_STEPS.indexOf(state.speed);
-    state.speed = SPEED_STEPS[(curIdx + 1) % SPEED_STEPS.length];
-    dom.btnSpeed.textContent = `${state.speed}x`;
+  // Speed control modal (0.5x - 3.0x)
+  const speedModal = document.getElementById('speed-modal');
+  const speedSlider = document.getElementById('speed-slider');
+  const speedModalValue = document.getElementById('speed-modal-value');
+  const applySpeed = (rawSpeed, restartTTS = false) => {
+    const s = Math.round(Math.max(0.5, Math.min(3.0, Number(rawSpeed) || 1.0)) * 100) / 100;
+    state.speed = s;
+    const label = `${Number.isInteger(s) ? s.toFixed(1) : s}x`;
+    dom.btnSpeed.textContent = label;
+    if (speedSlider) speedSlider.value = String(s);
+    if (speedModalValue) speedModalValue.textContent = `${s.toFixed(2)}x`;
+    document.querySelectorAll('.speed-preset-btn').forEach((b) => {
+      b.classList.toggle('active', Math.abs(Number(b.dataset.speed) - s) < 0.01);
+    });
     saveSettings();
-
     const book = getActiveBook();
     if (book?.type === 'audio') {
       state.audioEl.playbackRate = state.speed;
-    } else if (book?.type === 'tts' && state.isPlaying) {
+    } else if (restartTTS && book?.type === 'tts' && state.isPlaying) {
       speakFromSentence(book.progress.sentenceIndex || 0);
     }
+  };
+  applySpeed(state.speed, false);
+
+  dom.btnSpeed.addEventListener('click', () => {
+    applySpeed(state.speed, false);
+    speedModal.hidden = false;
+  });
+  document.getElementById('btn-close-speed').addEventListener('click', () => {
+    speedModal.hidden = true;
+  });
+  speedModal.addEventListener('click', (e) => {
+    if (e.target === speedModal) speedModal.hidden = true;
+  });
+  speedSlider.addEventListener('input', (e) => applySpeed(e.target.value, false));
+  speedSlider.addEventListener('change', (e) => applySpeed(e.target.value, true));
+  document.querySelectorAll('.speed-preset-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      applySpeed(btn.dataset.speed, true);
+      speedModal.hidden = true;
+    });
   });
 
   // Voice select
@@ -1886,8 +1942,8 @@ function wireEvents() {
 
   // Volume & Mute controls
   dom.volumeSlider.addEventListener('input', (e) => {
-    const val = Number(e.target.value);
-    applyVolume(val, val === 0);
+    const pct = Number(e.target.value);
+    applyVolume(pct / 100, pct === 0);
   });
 
   dom.btnMute.addEventListener('click', () => {
@@ -1963,7 +2019,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=10').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=11').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

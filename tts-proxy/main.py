@@ -121,7 +121,7 @@ VOICE_PRESETS = {
 
 def speed_to_rate_str(speed: float, offset: float = 1.0) -> str:
     try:
-        s = max(0.5, min(2.0, float(speed) * offset))
+        s = max(0.5, min(3.0, float(speed) * offset))
     except (TypeError, ValueError):
         s = 1.0
     pct = round((s - 1.0) * 100)
