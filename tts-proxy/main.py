@@ -107,9 +107,21 @@ def is_safe_public_url(url: str) -> bool:
         return False
 
 
-def speed_to_rate_str(speed: float) -> str:
+VOICE_PRESETS = {
+    "zh-CN-XiaoxiaoNeural#story": ("zh-CN-XiaoxiaoNeural", "-4Hz", 0.94),
+    "zh-CN-XiaoxiaoNeural#sweet": ("zh-CN-XiaoxiaoNeural", "+14Hz", 1.04),
+    "zh-CN-YunxiNeural#deep": ("zh-CN-YunxiNeural", "-12Hz", 0.94),
+    "zh-CN-YunxiNeural#bright": ("zh-CN-YunxiNeural", "+8Hz", 1.03),
+    "zh-CN-YunjianNeural#epic": ("zh-CN-YunjianNeural", "-10Hz", 0.92),
+    "zh-CN-XiaoyiNeural#radio": ("zh-CN-XiaoyiNeural", "-6Hz", 0.95),
+    "zh-CN-YunyangNeural#news": ("zh-CN-YunyangNeural", "+0Hz", 1.06),
+    "zh-CN-YunxiaNeural#youth": ("zh-CN-YunxiaNeural", "+10Hz", 1.02),
+}
+
+
+def speed_to_rate_str(speed: float, offset: float = 1.0) -> str:
     try:
-        s = max(0.5, min(2.0, float(speed)))
+        s = max(0.5, min(2.0, float(speed) * offset))
     except (TypeError, ValueError):
         s = 1.0
     pct = round((s - 1.0) * 100)
@@ -142,11 +154,16 @@ async def handle_speech(request):
         return web.json_response({"error": "Missing text"}, status=400, headers=CORS_HEADERS)
     if len(text) > 2000:
         text = text[:2000]
-    if voice not in ALLOWED_VOICES:
+
+    pitch = "+0Hz"
+    rate_offset = 1.0
+    if voice in VOICE_PRESETS:
+        voice, pitch, rate_offset = VOICE_PRESETS[voice]
+    elif voice not in ALLOWED_VOICES:
         voice = "zh-CN-XiaoxiaoNeural"
 
-    rate_str = speed_to_rate_str(speed)
-    communicate = edge_tts.Communicate(text, voice, rate=rate_str)
+    rate_str = speed_to_rate_str(speed, rate_offset)
+    communicate = edge_tts.Communicate(text, voice, rate=rate_str, pitch=pitch)
 
     audio_chunks = bytearray()
     async for chunk in communicate.stream():

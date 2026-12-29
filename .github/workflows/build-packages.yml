@@ -68,7 +68,6 @@ jobs:
           EOF
           npx cap add android
           npx cap sync android
-          mkdir -p android/app/src/main/res/drawable
           cp www/icon-512.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png || true
           cp www/icon-192.png android/app/src/main/res/mipmap-xhdpi/ic_launcher.png || true
           cd android
@@ -80,13 +79,10 @@ jobs:
           name: MoYunAudio-Android
           path: MoYunAudio-Android.apk
 
-  build-macos-and-ios:
-    runs-on: macos-latest
+  build-macos:
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
       - name: Build macOS .app and .dmg
         run: |
           mkdir -p "build-macos/墨韵听书.app/Contents/MacOS" "build-macos/墨韵听书.app/Contents/Resources"
@@ -117,6 +113,20 @@ jobs:
           EOF
           ditto -c -k --sequesterRsrc --keepParent "build-macos/墨韵听书.app" MoYunAudio-macOS.zip
           hdiutil create -volname "墨韵听书" -srcfolder build-macos -ov -format UDZO MoYunAudio-macOS.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MoYunAudio-macOS
+          path: |
+            MoYunAudio-macOS.dmg
+            MoYunAudio-macOS.zip
+
+  build-ios:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Build unsigned iOS .ipa via Capacitor
         run: |
           mkdir -p cap-ios/www
@@ -139,14 +149,12 @@ jobs:
           zip -qr ../MoYunAudio-iOS-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: MoYunAudio-Apple
-          path: |
-            MoYunAudio-macOS.dmg
-            MoYunAudio-macOS.zip
-            MoYunAudio-iOS-unsigned.ipa
+          name: MoYunAudio-iOS
+          path: MoYunAudio-iOS-unsigned.ipa
 
   publish-release:
-    needs: [build-android, build-macos-and-ios]
+    needs: [build-android, build-macos, build-ios]
+    if: ${{ !cancelled() && (needs.build-android.result == 'success' || needs.build-macos.result == 'success' || needs.build-ios.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -157,10 +165,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="latest"
+          FILES=()
+          for f in MoYunAudio-Android.apk MoYunAudio-iOS-unsigned.ipa MoYunAudio-macOS.dmg MoYunAudio-macOS.zip; do
+            if [ -f "$f" ]; then FILES+=("$f"); fi
+          done
+          if [ ${#FILES[@]} -eq 0 ]; then exit 1; fi
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" MoYunAudio-Android.apk MoYunAudio-iOS-unsigned.ipa MoYunAudio-macOS.dmg MoYunAudio-macOS.zip --clobber
+            gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" MoYunAudio-Android.apk MoYunAudio-iOS-unsigned.ipa MoYunAudio-macOS.dmg MoYunAudio-macOS.zip \
+            gh release create "$TAG" "${FILES[@]}" \
               --title "墨韵听书 (iOS / Android / macOS 安装包)" \
               --notes "包含 Android (.apk)、iOS 未签名安装包 (.ipa，可用 AltStore/SideStore/Sideloadly 安装，或直接用 Safari 添加到主屏幕) 与 macOS (.dmg / .zip)。"
           fi

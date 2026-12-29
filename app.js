@@ -268,38 +268,46 @@ function formatSeconds(sec) {
 const FREE_AI_TTS_ENDPOINT = 'https://moyun-tts-proxy-1071353872454.asia-south1.run.app/v1/audio/speech';
 
 const FREE_AI_VOICES = [
-  { id: 'ai-free:zh-CN-XiaoxiaoNeural', voice: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温暖女声（推荐听书）' },
-  { id: 'ai-free:zh-CN-YunxiNeural', voice: 'zh-CN-YunxiNeural', label: '云希 · 阳光男声（小说旁白）' },
-  { id: 'ai-free:zh-CN-XiaoyiNeural', voice: 'zh-CN-XiaoyiNeural', label: '晓伊 · 知性女声' },
-  { id: 'ai-free:zh-CN-YunjianNeural', voice: 'zh-CN-YunjianNeural', label: '云健 · 沉稳男声（历史/社科）' },
-  { id: 'ai-free:zh-CN-YunyangNeural', voice: 'zh-CN-YunyangNeural', label: '云扬 · 专业播音男声' },
-  { id: 'ai-free:zh-HK-HiuGaaiNeural', voice: 'zh-HK-HiuGaaiNeural', label: '晓佳 · 粤语女声' },
-  { id: 'ai-free:zh-TW-HsiaoChenNeural', voice: 'zh-TW-HsiaoChenNeural', label: '晓臻 · 台湾女声' },
-  { id: 'ai-free:zh-CN-liaoning-XiaobeiNeural', voice: 'zh-CN-liaoning-XiaobeiNeural', label: '晓北 · 东北方言女声' },
-  { id: 'ai-free:zh-CN-shaanxi-XiaoniNeural', voice: 'zh-CN-shaanxi-XiaoniNeural', label: '晓妮 · 陕西方言女声' },
-  { id: 'ai-free:en-US-AriaNeural', voice: 'en-US-AriaNeural', label: 'Aria · 自然英文女声' },
-  { id: 'ai-free:en-US-GuyNeural', voice: 'en-US-GuyNeural', label: 'Guy · 沉稳英文男声' },
-  { id: 'ai-free:zh-CN-YunxiaNeural', voice: 'zh-CN-YunxiaNeural', label: '云夏 · 少年男声' },
-  { id: 'ai-free:zh-HK-HiuMaanNeural', voice: 'zh-HK-HiuMaanNeural', label: '晓曼 · 粤语女声' },
-  { id: 'ai-free:zh-HK-WanLungNeural', voice: 'zh-HK-WanLungNeural', label: '云龙 · 粤语男声' },
-  { id: 'ai-free:zh-TW-YunJheNeural', voice: 'zh-TW-YunJheNeural', label: '云哲 · 台湾男声' },
-  { id: 'ai-free:zh-TW-HsiaoYuNeural', voice: 'zh-TW-HsiaoYuNeural', label: '晓雨 · 台湾女声' },
-  { id: 'ai-free:en-US-AvaMultilingualNeural', voice: 'en-US-AvaMultilingualNeural', label: 'Ava · 中英双语女声（最接近真人）' },
-  { id: 'ai-free:en-US-AndrewMultilingualNeural', voice: 'en-US-AndrewMultilingualNeural', label: 'Andrew · 中英双语男声（最接近真人）' },
-  { id: 'ai-free:en-US-EmmaMultilingualNeural', voice: 'en-US-EmmaMultilingualNeural', label: 'Emma · 中英双语女声' },
-  { id: 'ai-free:en-US-BrianMultilingualNeural', voice: 'en-US-BrianMultilingualNeural', label: 'Brian · 中英双语男声' },
-  { id: 'ai-free:en-AU-WilliamMultilingualNeural', voice: 'en-AU-WilliamMultilingualNeural', label: 'William · 澳洲双语男声' },
-  { id: 'ai-free:en-US-AvaNeural', voice: 'en-US-AvaNeural', label: 'Ava · 英文女声' },
-  { id: 'ai-free:en-US-AndrewNeural', voice: 'en-US-AndrewNeural', label: 'Andrew · 英文男声' },
-  { id: 'ai-free:en-US-EmmaNeural', voice: 'en-US-EmmaNeural', label: 'Emma · 英文女声' },
-  { id: 'ai-free:en-US-BrianNeural', voice: 'en-US-BrianNeural', label: 'Brian · 英文男声' },
-  { id: 'ai-free:en-US-ChristopherNeural', voice: 'en-US-ChristopherNeural', label: 'Christopher · 英文磁性男声' },
-  { id: 'ai-free:en-US-EricNeural', voice: 'en-US-EricNeural', label: 'Eric · 英文男声' },
-  { id: 'ai-free:en-US-MichelleNeural', voice: 'en-US-MichelleNeural', label: 'Michelle · 英文女声' },
-  { id: 'ai-free:en-AU-NatashaNeural', voice: 'en-AU-NatashaNeural', label: 'Natasha · 澳洲女声' },
-  { id: 'ai-free:en-GB-RyanNeural', voice: 'en-GB-RyanNeural', label: 'Ryan · 英式男声' },
-  { id: 'ai-free:en-GB-LibbyNeural', voice: 'en-GB-LibbyNeural', label: 'Libby · 英式女声' },
-  { id: 'ai-free:en-GB-SoniaNeural', voice: 'en-GB-SoniaNeural', label: 'Sonia · 英式女声' }
+  { id: 'ai-free:zh-CN-XiaoxiaoNeural', voice: 'zh-CN-XiaoxiaoNeural', lang: 'zh', label: '晓晓 · 温暖女声（推荐听书）' },
+  { id: 'ai-free:zh-CN-XiaoxiaoNeural#story', voice: 'zh-CN-XiaoxiaoNeural#story', lang: 'zh', label: '晓晓 · 温柔慢读（小说说书）' },
+  { id: 'ai-free:zh-CN-XiaoxiaoNeural#sweet', voice: 'zh-CN-XiaoxiaoNeural#sweet', lang: 'zh', label: '晓晓 · 甜美少女音' },
+  { id: 'ai-free:zh-CN-YunxiNeural', voice: 'zh-CN-YunxiNeural', lang: 'zh', label: '云希 · 阳光男声（小说旁白）' },
+  { id: 'ai-free:zh-CN-YunxiNeural#deep', voice: 'zh-CN-YunxiNeural#deep', lang: 'zh', label: '云希 · 磁性低音（夜读男声）' },
+  { id: 'ai-free:zh-CN-YunxiNeural#bright', voice: 'zh-CN-YunxiNeural#bright', lang: 'zh', label: '云希 · 清朗青年男声' },
+  { id: 'ai-free:zh-CN-XiaoyiNeural', voice: 'zh-CN-XiaoyiNeural', lang: 'zh', label: '晓伊 · 知性女声' },
+  { id: 'ai-free:zh-CN-XiaoyiNeural#radio', voice: 'zh-CN-XiaoyiNeural#radio', lang: 'zh', label: '晓伊 · 深夜电台女声' },
+  { id: 'ai-free:zh-CN-YunjianNeural', voice: 'zh-CN-YunjianNeural', lang: 'zh', label: '云健 · 沉稳男声（历史/社科）' },
+  { id: 'ai-free:zh-CN-YunjianNeural#epic', voice: 'zh-CN-YunjianNeural#epic', lang: 'zh', label: '云健 · 厚重播讲（武侠/史诗）' },
+  { id: 'ai-free:zh-CN-YunyangNeural', voice: 'zh-CN-YunyangNeural', lang: 'zh', label: '云扬 · 专业播音男声' },
+  { id: 'ai-free:zh-CN-YunyangNeural#news', voice: 'zh-CN-YunyangNeural#news', lang: 'zh', label: '云扬 · 干练速听（新闻/财经）' },
+  { id: 'ai-free:zh-CN-YunxiaNeural', voice: 'zh-CN-YunxiaNeural', lang: 'zh', label: '云夏 · 少年男声' },
+  { id: 'ai-free:zh-CN-YunxiaNeural#youth', voice: 'zh-CN-YunxiaNeural#youth', lang: 'zh', label: '云夏 · 活力童声/少年' },
+  { id: 'ai-free:zh-HK-HiuGaaiNeural', voice: 'zh-HK-HiuGaaiNeural', lang: 'zh', label: '晓佳 · 粤语女声' },
+  { id: 'ai-free:zh-HK-HiuMaanNeural', voice: 'zh-HK-HiuMaanNeural', lang: 'zh', label: '晓曼 · 粤语女声' },
+  { id: 'ai-free:zh-HK-WanLungNeural', voice: 'zh-HK-WanLungNeural', lang: 'zh', label: '云龙 · 粤语男声' },
+  { id: 'ai-free:zh-TW-HsiaoChenNeural', voice: 'zh-TW-HsiaoChenNeural', lang: 'zh', label: '晓臻 · 台湾女声' },
+  { id: 'ai-free:zh-TW-YunJheNeural', voice: 'zh-TW-YunJheNeural', lang: 'zh', label: '云哲 · 台湾男声' },
+  { id: 'ai-free:zh-TW-HsiaoYuNeural', voice: 'zh-TW-HsiaoYuNeural', lang: 'zh', label: '晓雨 · 台湾女声' },
+  { id: 'ai-free:zh-CN-liaoning-XiaobeiNeural', voice: 'zh-CN-liaoning-XiaobeiNeural', lang: 'zh', label: '晓北 · 东北方言女声' },
+  { id: 'ai-free:zh-CN-shaanxi-XiaoniNeural', voice: 'zh-CN-shaanxi-XiaoniNeural', lang: 'zh', label: '晓妮 · 陕西方言女声' },
+  { id: 'ai-free:en-US-AvaMultilingualNeural', voice: 'en-US-AvaMultilingualNeural', lang: 'zh', label: 'Ava · 中英双语女声（最接近真人）' },
+  { id: 'ai-free:en-US-AndrewMultilingualNeural', voice: 'en-US-AndrewMultilingualNeural', lang: 'zh', label: 'Andrew · 中英双语男声（最接近真人）' },
+  { id: 'ai-free:en-US-EmmaMultilingualNeural', voice: 'en-US-EmmaMultilingualNeural', lang: 'zh', label: 'Emma · 中英双语女声' },
+  { id: 'ai-free:en-US-BrianMultilingualNeural', voice: 'en-US-BrianMultilingualNeural', lang: 'zh', label: 'Brian · 中英双语男声' },
+  { id: 'ai-free:en-AU-WilliamMultilingualNeural', voice: 'en-AU-WilliamMultilingualNeural', lang: 'zh', label: 'William · 澳洲双语男声' },
+  { id: 'ai-free:en-US-AriaNeural', voice: 'en-US-AriaNeural', lang: 'en', label: 'Aria · 自然英文女声' },
+  { id: 'ai-free:en-US-GuyNeural', voice: 'en-US-GuyNeural', lang: 'en', label: 'Guy · 沉稳英文男声' },
+  { id: 'ai-free:en-US-AvaNeural', voice: 'en-US-AvaNeural', lang: 'en', label: 'Ava · 英文女声' },
+  { id: 'ai-free:en-US-AndrewNeural', voice: 'en-US-AndrewNeural', lang: 'en', label: 'Andrew · 英文男声' },
+  { id: 'ai-free:en-US-EmmaNeural', voice: 'en-US-EmmaNeural', lang: 'en', label: 'Emma · 英文女声' },
+  { id: 'ai-free:en-US-BrianNeural', voice: 'en-US-BrianNeural', lang: 'en', label: 'Brian · 英文男声' },
+  { id: 'ai-free:en-US-ChristopherNeural', voice: 'en-US-ChristopherNeural', lang: 'en', label: 'Christopher · 英文磁性男声' },
+  { id: 'ai-free:en-US-EricNeural', voice: 'en-US-EricNeural', lang: 'en', label: 'Eric · 英文男声' },
+  { id: 'ai-free:en-US-MichelleNeural', voice: 'en-US-MichelleNeural', lang: 'en', label: 'Michelle · 英文女声' },
+  { id: 'ai-free:en-AU-NatashaNeural', voice: 'en-AU-NatashaNeural', lang: 'en', label: 'Natasha · 澳洲女声' },
+  { id: 'ai-free:en-GB-RyanNeural', voice: 'en-GB-RyanNeural', lang: 'en', label: 'Ryan · 英式男声' },
+  { id: 'ai-free:en-GB-LibbyNeural', voice: 'en-GB-LibbyNeural', lang: 'en', label: 'Libby · 英式女声' },
+  { id: 'ai-free:en-GB-SoniaNeural', voice: 'en-GB-SoniaNeural', lang: 'en', label: 'Sonia · 英式女声' }
 ];
 
 const AI_LOCAL_PRESETS = [
@@ -378,6 +386,11 @@ const dom = {
   iconVolOn: document.getElementById('icon-vol-on'),
   iconVolOff: document.getElementById('icon-vol-off'),
   volumeSlider: document.getElementById('volume-slider'),
+  volumePct: document.getElementById('volume-pct'),
+  chapterNavBar: document.getElementById('chapter-nav-bar'),
+  btnReaderPrevCh: document.getElementById('btn-reader-prev-ch'),
+  btnReaderNextCh: document.getElementById('btn-reader-next-ch'),
+  readerChapterIndicator: document.getElementById('reader-chapter-indicator'),
   voiceSelect: document.getElementById('voice-select'),
   sidebarLeft: document.getElementById('sidebar-left'),
   sidebarRight: document.getElementById('sidebar-right'),
@@ -436,6 +449,7 @@ function applyVolume(vol, muted = state.isMuted) {
   state.audioEl.volume = effective;
   state.ttsAudioEl.volume = effective;
   if (dom.volumeSlider) dom.volumeSlider.value = String(effective);
+  if (dom.volumePct) dom.volumePct.textContent = `${Math.round(effective * 100)}%`;
   if (dom.iconVolOn && dom.iconVolOff) {
     dom.iconVolOn.style.display = effective === 0 ? 'none' : 'block';
     dom.iconVolOff.style.display = effective === 0 ? 'block' : 'none';
@@ -519,16 +533,19 @@ function populateVoices() {
   dom.voiceSelect.appendChild(defaultOpt);
 
   // 0. 免费真人 AI 音色（免 API Key，云端直连）
-  const freeAiGroup = document.createElement('optgroup');
-  freeAiGroup.label = '🎙️ 免费真人 AI 音色（免 Key 即用）';
+  const zhAiGroup = document.createElement('optgroup');
+  zhAiGroup.label = '🎙️ 中文真人 AI 音色（免 Key 即用）';
+  const enAiGroup = document.createElement('optgroup');
+  enAiGroup.label = '🌐 英文真人 AI 音色（免 Key 即用）';
   FREE_AI_VOICES.forEach((fv) => {
     const opt = document.createElement('option');
     opt.value = fv.id;
     opt.textContent = fv.label;
     if (fv.id === state.selectedVoiceURI) opt.selected = true;
-    freeAiGroup.appendChild(opt);
+    (fv.lang === 'zh' ? zhAiGroup : enAiGroup).appendChild(opt);
   });
-  dom.voiceSelect.appendChild(freeAiGroup);
+  dom.voiceSelect.appendChild(zhAiGroup);
+  dom.voiceSelect.appendChild(enAiGroup);
 
   // 1. 本地 AI 风格调校音色（离线可用）
   const aiPresetGroup = document.createElement('optgroup');
@@ -769,9 +786,17 @@ async function loadChapter(book, chapterIdx, autoPlay = false) {
 
   if (book.type === 'tts') {
     dom.readerContent.hidden = false;
+    if (dom.chapterNavBar) {
+      dom.chapterNavBar.hidden = false;
+      dom.readerChapterIndicator.textContent = `第 ${chapterIdx + 1} / ${book.chapters.length} 章`;
+      dom.btnReaderPrevCh.disabled = chapterIdx <= 0;
+      dom.btnReaderNextCh.disabled = chapterIdx >= book.chapters.length - 1;
+    }
     dom.fontControls.style.display = 'flex';
     dom.audioStage.hidden = true;
     dom.voiceSelect.hidden = false;
+    dom.readerContent.scrollTop = 0;
+    if (dom.readerView) dom.readerView.scrollTop = 0;
 
     const { allSentences, structured } = splitIntoParagraphsAndSentences(chapter.content);
     state.sentences = allSentences;
@@ -1823,6 +1848,42 @@ function wireEvents() {
     });
   });
 
+  // Reader bottom chapter navigation & touch swipe
+  if (dom.btnReaderPrevCh) {
+    dom.btnReaderPrevCh.addEventListener('click', () => {
+      const book = getActiveBook();
+      if (book) jumpToChapter((book.progress.chapterIndex || 0) - 1, state.isPlaying);
+    });
+  }
+  if (dom.btnReaderNextCh) {
+    dom.btnReaderNextCh.addEventListener('click', () => {
+      const book = getActiveBook();
+      if (book) jumpToChapter((book.progress.chapterIndex || 0) + 1, state.isPlaying);
+    });
+  }
+  if (dom.readerContent) {
+    let swipeX = 0;
+    let swipeY = 0;
+    dom.readerContent.addEventListener('touchstart', (e) => {
+      if (e.touches.length === 1) {
+        swipeX = e.touches[0].clientX;
+        swipeY = e.touches[0].clientY;
+      }
+    }, { passive: true });
+    dom.readerContent.addEventListener('touchend', (e) => {
+      if (e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - swipeX;
+      const dy = e.changedTouches[0].clientY - swipeY;
+      if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+        const book = getActiveBook();
+        if (!book) return;
+        const idx = book.progress.chapterIndex || 0;
+        if (dx < 0 && idx < book.chapters.length - 1) jumpToChapter(idx + 1, state.isPlaying);
+        else if (dx > 0 && idx > 0) jumpToChapter(idx - 1, state.isPlaying);
+      }
+    }, { passive: true });
+  }
+
   // Volume & Mute controls
   dom.volumeSlider.addEventListener('input', (e) => {
     const val = Number(e.target.value);
@@ -1902,7 +1963,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=9').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=10').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

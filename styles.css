@@ -1336,8 +1336,30 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 [hidden] { display: none !important; }
 #btn-install-app { white-space: nowrap; flex-shrink: 0; }
+.volume-pct {
+  font-size: 12px;
+  min-width: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+.chapter-nav-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-color, rgba(127, 127, 127, 0.2));
+}
+.chapter-nav-indicator {
+  font-size: 13px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
 
 @media (max-width: 600px) {
   .zlib-credentials-row { grid-template-columns: 1fr; }
   #btn-install-app { padding: 5px 8px; font-size: 12px; }
+  .volume-pct { min-width: 32px; font-size: 11px; }
 }
