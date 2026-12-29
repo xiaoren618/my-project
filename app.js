@@ -263,6 +263,51 @@ function formatSeconds(sec) {
    Application State
    ========================================================================== */
 
+const AI_LOCAL_PRESETS = [
+  { id: 'ai-preset:warm-female', label: 'AI 温柔女声（沉浸听书）', pitch: 1.08, rateScale: 0.96 },
+  { id: 'ai-preset:calm-male', label: 'AI 沉稳男声（夜读旁白）', pitch: 0.80, rateScale: 0.94 },
+  { id: 'ai-preset:storyteller', label: 'AI 故事播讲（抑扬顿挫）', pitch: 1.03, rateScale: 1.02 },
+  { id: 'ai-preset:crisp-news', label: 'AI 清亮朗读（高效速听）', pitch: 1.06, rateScale: 1.15 }
+];
+
+const AI_CLOUD_PROVIDERS = {
+  siliconflow: {
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'FunAudioLLM/CosyVoice2-0.5B',
+    voices: [
+      { id: 'alex', label: 'AI 云端 · 沉稳男声 (Alex)' },
+      { id: 'anna', label: 'AI 云端 · 沉稳女声 (Anna)' },
+      { id: 'bella', label: 'AI 云端 · 情感女声 (Bella)' },
+      { id: 'benjamin', label: 'AI 云端 · 低沉男声 (Benjamin)' },
+      { id: 'charles', label: 'AI 云端 · 磁性男声 (Charles)' },
+      { id: 'claire', label: 'AI 云端 · 温柔女声 (Claire)' },
+      { id: 'david', label: 'AI 云端 · 欢快男声 (David)' },
+      { id: 'diana', label: 'AI 云端 · 清亮女声 (Diana)' }
+    ]
+  },
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'tts-1',
+    voices: [
+      { id: 'nova', label: 'AI 云端 · 温柔女声 (Nova)' },
+      { id: 'shimmer', label: 'AI 云端 · 清亮女声 (Shimmer)' },
+      { id: 'alloy', label: 'AI 云端 · 中性平衡 (Alloy)' },
+      { id: 'echo', label: 'AI 云端 · 沉稳男声 (Echo)' },
+      { id: 'onyx', label: 'AI 云端 · 深沉男声 (Onyx)' },
+      { id: 'fable', label: 'AI 云端 · 故事播讲 (Fable)' }
+    ]
+  },
+  custom: {
+    baseUrl: '',
+    model: 'tts-1',
+    voices: [
+      { id: 'alloy', label: 'AI 云端 · 默认音色 (alloy)' },
+      { id: 'nova', label: 'AI 云端 · 温柔女声 (nova)' },
+      { id: 'onyx', label: 'AI 云端 · 深沉男声 (onyx)' }
+    ]
+  }
+};
+
 const state = {
   books: [],
   activeBookId: null,
@@ -280,7 +325,15 @@ const state = {
   sleepTimerRemainingSec: 0,
   sleepIntervalId: null,
   audioEl: new Audio(),
-  currentObjectUrl: null
+  ttsAudioEl: new Audio(),
+  ttsPrefetchCache: new Map(),
+  currentObjectUrl: null,
+  aiConfig: {
+    provider: 'siliconflow',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'FunAudioLLM/CosyVoice2-0.5B',
+    apiKey: ''
+  }
 };
 
 const SPEED_STEPS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
@@ -323,6 +376,12 @@ const dom = {
   btnTimer: document.getElementById('btn-timer'),
   timerLabel: document.getElementById('timer-label'),
   voiceSelect: document.getElementById('voice-select'),
+  btnAiVoice: document.getElementById('btn-ai-voice'),
+  aiVoiceModal: document.getElementById('ai-voice-modal'),
+  aiProviderSelect: document.getElementById('ai-provider-select'),
+  aiBaseUrl: document.getElementById('ai-base-url'),
+  aiModelName: document.getElementById('ai-model-name'),
+  aiApiKey: document.getElementById('ai-api-key'),
   sidebarLeft: document.getElementById('sidebar-left'),
   sidebarRight: document.getElementById('sidebar-right'),
   backdrop: document.getElementById('backdrop'),
@@ -351,6 +410,7 @@ function loadSettings() {
     if (saved.selectedVoiceURI) state.selectedVoiceURI = saved.selectedVoiceURI;
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
+    if (saved.aiConfig) state.aiConfig = { ...state.aiConfig, ...saved.aiConfig };
   } catch (_) {
     // Ignore malformed settings
   }
@@ -365,7 +425,8 @@ function saveSettings() {
       fontSize: state.fontSize,
       selectedVoiceURI: state.selectedVoiceURI,
       activeBookId: state.activeBookId,
-      listenSeconds: state.listenSeconds
+      listenSeconds: state.listenSeconds,
+      aiConfig: state.aiConfig
     })
   );
 }
@@ -417,15 +478,12 @@ function updateListenStatsUI() {
    ========================================================================== */
 
 function populateVoices() {
-  if (!('speechSynthesis' in window)) return;
-  const rawVoices = window.speechSynthesis.getVoices();
-  if (!rawVoices.length) return;
-
+  const rawVoices = 'speechSynthesis' in window ? window.speechSynthesis.getVoices() : [];
   const normLang = (v) => (v.lang || '').toLowerCase().replace('_', '-');
   const isZh = (v) => normLang(v).startsWith('zh');
   const isEn = (v) => normLang(v).startsWith('en');
 
-  // 只保留中文和英文音色
+  // 只保留中文和英文系统音色
   const filtered = rawVoices.filter((v) => isZh(v) || isEn(v));
 
   const qualityScore = (v) => {
@@ -448,9 +506,37 @@ function populateVoices() {
   defaultOpt.textContent = `自动匹配（中 ${zhVoices.length} / 英 ${enVoices.length}）`;
   dom.voiceSelect.appendChild(defaultOpt);
 
+  // 1. 本地 AI 风格调校音色（免 Key 即用）
+  const aiPresetGroup = document.createElement('optgroup');
+  aiPresetGroup.label = '✨ AI 风格音色（本地即用）';
+  AI_LOCAL_PRESETS.forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label;
+    if (p.id === state.selectedVoiceURI) opt.selected = true;
+    aiPresetGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(aiPresetGroup);
+
+  // 2. 云端超拟真 AI 音色（SiliconFlow / OpenAI / 自定义）
+  const providerMeta = AI_CLOUD_PROVIDERS[state.aiConfig.provider] || AI_CLOUD_PROVIDERS.siliconflow;
+  const hasKey = Boolean(state.aiConfig.apiKey && state.aiConfig.apiKey.trim());
+  const cloudGroup = document.createElement('optgroup');
+  cloudGroup.label = hasKey ? '☁️ 云端超拟真 AI 音色（已就绪）' : '☁️ 云端超拟真 AI 音色（点击配置 Key）';
+  providerMeta.voices.forEach((cv) => {
+    const val = `ai-cloud:${cv.id}`;
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = hasKey ? cv.label : `${cv.label} [需配置]`;
+    if (val === state.selectedVoiceURI) opt.selected = true;
+    cloudGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(cloudGroup);
+
+  // 3. 系统中文音色
   if (zhVoices.length) {
     const zhGroup = document.createElement('optgroup');
-    zhGroup.label = `中文音色 (${zhVoices.length})`;
+    zhGroup.label = `中文系统音色 (${zhVoices.length})`;
     zhVoices.forEach((v) => {
       const opt = document.createElement('option');
       opt.value = v.voiceURI;
@@ -461,9 +547,10 @@ function populateVoices() {
     dom.voiceSelect.appendChild(zhGroup);
   }
 
+  // 4. 系统英文音色
   if (enVoices.length) {
     const enGroup = document.createElement('optgroup');
-    enGroup.label = `英文音色 (${enVoices.length})`;
+    enGroup.label = `英文系统音色 (${enVoices.length})`;
     enVoices.forEach((v) => {
       const opt = document.createElement('option');
       opt.value = v.voiceURI;
@@ -788,6 +875,8 @@ function setPlayingUI(playing) {
   dom.btnPlayPause.classList.toggle('playing', playing);
   dom.btnPlayPause.setAttribute('aria-pressed', String(playing));
   dom.btnPlayPause.title = playing ? '暂停 (空格)' : '播放 (空格)';
+  dom.iconPlay.style.display = playing ? 'none' : 'block';
+  dom.iconPause.style.display = playing ? 'block' : 'none';
   dom.headerStatusDot.classList.toggle('playing', playing);
   dom.audioWaveform.classList.toggle('playing', playing);
   if ('mediaSession' in navigator) {
@@ -800,7 +889,8 @@ function startPlayback() {
   if (!book) return;
 
   if (book.type === 'tts') {
-    if (!('speechSynthesis' in window)) {
+    const isCloud = state.selectedVoiceURI.startsWith('ai-cloud:');
+    if (!isCloud && !('speechSynthesis' in window)) {
       showToast('当前浏览器不支持系统语音朗读');
       return;
     }
@@ -822,6 +912,9 @@ function stopPlayback() {
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
+  if (!state.ttsAudioEl.paused) {
+    state.ttsAudioEl.pause();
+  }
   if (!state.audioEl.paused) {
     state.audioEl.pause();
   }
@@ -836,7 +929,45 @@ function togglePlayPause() {
   }
 }
 
-function speakFromSentence(index) {
+async function fetchCloudTTSUrl(text, voiceId) {
+  const { baseUrl, model, apiKey } = state.aiConfig;
+  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
+  const cacheKey = `${cleanBase}|${model}|${voiceId}|${state.speed}|${text}`;
+  if (state.ttsPrefetchCache.has(cacheKey)) {
+    return state.ttsPrefetchCache.get(cacheKey);
+  }
+
+  const endpoint = `${cleanBase}/audio/speech`;
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey.trim()}`
+    },
+    body: JSON.stringify({
+      model,
+      input: text,
+      voice: voiceId,
+      speed: state.speed,
+      response_format: 'mp3'
+    })
+  });
+
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  if (state.ttsPrefetchCache.size > 12) {
+    const firstKey = state.ttsPrefetchCache.keys().next().value;
+    URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
+    state.ttsPrefetchCache.delete(firstKey);
+  }
+  state.ttsPrefetchCache.set(cacheKey, url);
+  return url;
+}
+
+async function speakFromSentence(index) {
   const book = getActiveBook();
   if (!book || book.type !== 'tts') return;
 
@@ -847,7 +978,8 @@ function speakFromSentence(index) {
 
   state.ttsSessionId += 1;
   const currentSession = state.ttsSessionId;
-  window.speechSynthesis.cancel();
+  if ('speechSynthesis' in window) window.speechSynthesis.cancel();
+  if (!state.ttsAudioEl.paused) state.ttsAudioEl.pause();
 
   const text = state.sentences[index];
   book.progress.sentenceIndex = index;
@@ -855,17 +987,61 @@ function speakFromSentence(index) {
   updateTTSProgressUI(index, state.sentences.length);
   dbPutBook(book);
 
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.rate = state.speed;
+  // 云端 AI 音色播放分支
+  if (state.selectedVoiceURI.startsWith('ai-cloud:')) {
+    const voiceId = state.selectedVoiceURI.replace('ai-cloud:', '');
+    if (state.aiConfig.apiKey && state.aiConfig.apiKey.trim()) {
+      try {
+        const audioUrl = await fetchCloudTTSUrl(text, voiceId);
+        if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
 
-  if (state.selectedVoiceURI) {
-    const chosen = state.voices.find((v) => v.voiceURI === state.selectedVoiceURI);
-    if (chosen) utterance.voice = chosen;
+        // 后台预取下一句，消除句间停顿
+        if (index + 1 < state.sentences.length) {
+          fetchCloudTTSUrl(state.sentences[index + 1], voiceId).catch(() => {});
+        }
+
+        state.ttsAudioEl.src = audioUrl;
+        state.ttsAudioEl.onended = () => {
+          if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+          speakFromSentence(index + 1);
+        };
+        state.ttsAudioEl.onerror = () => {
+          if (currentSession !== state.ttsSessionId) return;
+          setPlayingUI(false);
+        };
+        await state.ttsAudioEl.play();
+        return;
+      } catch (err) {
+        if (currentSession !== state.ttsSessionId) return;
+        showToast(`云端 AI 音色请求失败 (${err.message})，已切换本地朗读`);
+      }
+    } else {
+      showToast('请先配置云端 AI 音色 API Key，已暂用本地朗读');
+    }
+  }
+
+  // 本地 Web Speech API（含 AI 风格调校预设与系统音色）
+  const utterance = new SpeechSynthesisUtterance(text);
+  const preset = AI_LOCAL_PRESETS.find((p) => p.id === state.selectedVoiceURI);
+  if (preset) {
+    utterance.pitch = preset.pitch;
+    utterance.rate = Math.max(0.5, Math.min(2.0, state.speed * preset.rateScale));
   } else {
+    utterance.rate = state.speed;
+  }
+
+  const pickAutoVoice = () => {
     const hasChinese = /[\u4e00-\u9fa5]/.test(text);
-    const autoVoice = state.voices.find((v) =>
-      hasChinese ? v.lang.startsWith('zh') : v.lang.startsWith('en')
+    return state.voices.find((v) =>
+      hasChinese ? v.lang.toLowerCase().startsWith('zh') : v.lang.toLowerCase().startsWith('en')
     );
+  };
+
+  if (state.selectedVoiceURI && !preset && !state.selectedVoiceURI.startsWith('ai-cloud:')) {
+    const chosen = state.voices.find((v) => v.voiceURI === state.selectedVoiceURI);
+    utterance.voice = chosen || pickAutoVoice();
+  } else {
+    const autoVoice = pickAutoVoice();
     if (autoVoice) utterance.voice = autoVoice;
   }
 
@@ -1180,7 +1356,15 @@ function wireEvents() {
 
   // Voice select
   dom.voiceSelect.addEventListener('change', (e) => {
-    state.selectedVoiceURI = e.target.value;
+    const val = e.target.value;
+    if (val.startsWith('ai-cloud:') && !(state.aiConfig.apiKey && state.aiConfig.apiKey.trim())) {
+      state.selectedVoiceURI = val;
+      saveSettings();
+      openAiVoiceModal();
+      showToast('请先填写 API Key 以启用云端 AI 音色');
+      return;
+    }
+    state.selectedVoiceURI = val;
     saveSettings();
     const book = getActiveBook();
     if (book?.type === 'tts' && state.isPlaying) {
@@ -1321,8 +1505,75 @@ function wireEvents() {
     });
   });
 
+  // AI Voice modal
+  const openAiVoiceModal = () => {
+    dom.aiProviderSelect.value = state.aiConfig.provider || 'siliconflow';
+    dom.aiBaseUrl.value = state.aiConfig.baseUrl || '';
+    dom.aiModelName.value = state.aiConfig.model || '';
+    dom.aiApiKey.value = state.aiConfig.apiKey || '';
+    dom.aiVoiceModal.hidden = false;
+  };
+  window.openAiVoiceModal = openAiVoiceModal;
+
+  dom.btnAiVoice.addEventListener('click', openAiVoiceModal);
+  document.getElementById('btn-close-ai-voice').addEventListener('click', () => {
+    dom.aiVoiceModal.hidden = true;
+  });
+
+  dom.aiProviderSelect.addEventListener('change', (e) => {
+    const p = AI_CLOUD_PROVIDERS[e.target.value];
+    if (p) {
+      if (p.baseUrl) dom.aiBaseUrl.value = p.baseUrl;
+      if (p.model) dom.aiModelName.value = p.model;
+    }
+  });
+
+  document.getElementById('btn-save-ai-voice').addEventListener('click', () => {
+    state.aiConfig = {
+      provider: dom.aiProviderSelect.value,
+      baseUrl: dom.aiBaseUrl.value.trim(),
+      model: dom.aiModelName.value.trim(),
+      apiKey: dom.aiApiKey.value.trim()
+    };
+    saveSettings();
+    populateVoices();
+    if (state.aiConfig.apiKey && !state.selectedVoiceURI.startsWith('ai-cloud:')) {
+      const firstCloud = AI_CLOUD_PROVIDERS[state.aiConfig.provider]?.voices[0]?.id;
+      if (firstCloud) {
+        state.selectedVoiceURI = `ai-cloud:${firstCloud}`;
+        dom.voiceSelect.value = state.selectedVoiceURI;
+        saveSettings();
+      }
+    }
+    dom.aiVoiceModal.hidden = true;
+    showToast(state.aiConfig.apiKey ? '云端 AI 音色已保存并启用' : '已保存配置');
+  });
+
+  document.getElementById('btn-test-ai-voice').addEventListener('click', async () => {
+    const tempCfg = {
+      provider: dom.aiProviderSelect.value,
+      baseUrl: dom.aiBaseUrl.value.trim(),
+      model: dom.aiModelName.value.trim(),
+      apiKey: dom.aiApiKey.value.trim()
+    };
+    if (!tempCfg.apiKey) {
+      showToast('请先输入 API Key');
+      return;
+    }
+    state.aiConfig = tempCfg;
+    const voiceId = AI_CLOUD_PROVIDERS[tempCfg.provider]?.voices[0]?.id || 'alloy';
+    try {
+      showToast('正在合成测试语音…');
+      const url = await fetchCloudTTSUrl('你好，这是墨韵听书的云端 AI 音色试听。', voiceId);
+      state.ttsAudioEl.src = url;
+      await state.ttsAudioEl.play();
+    } catch (err) {
+      showToast(`试听失败：${err.message}`);
+    }
+  });
+
   // Close modals on backdrop click
-  [dom.importModal, dom.timerModal].forEach((modal) => {
+  [dom.importModal, dom.timerModal, dom.aiVoiceModal].forEach((modal) => {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) modal.hidden = true;
     });
@@ -1363,8 +1614,8 @@ async function init() {
   dom.btnSpeed.textContent = `${state.speed}x`;
   updateListenStatsUI();
 
+  populateVoices();
   if ('speechSynthesis' in window) {
-    populateVoices();
     window.speechSynthesis.onvoiceschanged = populateVoices;
     setTimeout(populateVoices, 400);
     setTimeout(populateVoices, 1200);
@@ -1386,7 +1637,9 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.register('./sw.js?v=4').then((reg) => {
+      reg.update().catch(() => {});
+    }).catch(() => {});
   }
 }
 
