@@ -1540,21 +1540,281 @@ function wireEvents() {
     });
   });
 
-  // Z-Library 导入：打开用户自己的镜像站搜索，下载后再用文件选择器导入
-  const zlibInput = document.getElementById('zlib-domain');
+  // Android / Chrome PWA Install Prompt
+  const btnInstallApp = document.getElementById('btn-install-app');
+  let deferredInstallPrompt = null;
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (btnInstallApp) btnInstallApp.hidden = false;
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    if (btnInstallApp) btnInstallApp.hidden = true;
+    showToast('已安装「墨韵听书」到桌面');
+  });
+  if (btnInstallApp) {
+    btnInstallApp.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      await deferredInstallPrompt.userChoice;
+      deferredInstallPrompt = null;
+      btnInstallApp.hidden = true;
+    });
+  }
+
+  // Z-Library 账号登录、搜索与一键导入
+  const PROXY_BASE = FREE_AI_TTS_ENDPOINT.replace(/\/v1\/audio\/speech$/, '');
+  const ZLIB_SESSION_KEY = 'moyun_zlib_session_v1';
+  const zlibDomainInput = document.getElementById('zlib-domain');
+  const zlibEmailInput = document.getElementById('zlib-email');
+  const zlibPasswordInput = document.getElementById('zlib-password');
+  const zlibAuthBox = document.getElementById('zlib-auth-box');
+  const zlibLoggedInBar = document.getElementById('zlib-logged-in');
+  const zlibUserInfo = document.getElementById('zlib-user-info');
   const zlibQuery = document.getElementById('zlib-query');
-  try { zlibInput.value = localStorage.getItem('moyun_zlib_domain') || ''; } catch (_) {}
-  const openZlib = () => {
-    let domain = zlibInput.value.trim().replace(/\/+$/, '');
-    if (!domain) { showToast('请先填写你自己的 Z-Library 镜像地址'); zlibInput.focus(); return; }
-    if (!/^https?:\/\//i.test(domain)) domain = `https://${domain}`;
+  const btnZlibLogin = document.getElementById('btn-zlib-login');
+  const btnZlibLogout = document.getElementById('btn-zlib-logout');
+  const btnZlibSearch = document.getElementById('btn-zlib-search');
+  const btnOpenZlib = document.getElementById('btn-open-zlib');
+  const zlibResultsEl = document.getElementById('zlib-results');
+
+  let zlibSession = null;
+  try {
+    zlibDomainInput.value = localStorage.getItem('moyun_zlib_domain') || '';
+    const rawSession = localStorage.getItem(ZLIB_SESSION_KEY);
+    if (rawSession) zlibSession = JSON.parse(rawSession);
+  } catch (_) {}
+
+  const syncZlibAuthUI = () => {
+    const loggedIn = Boolean(zlibSession?.id && zlibSession?.remix_userkey);
+    zlibAuthBox.hidden = loggedIn;
+    zlibLoggedInBar.hidden = !loggedIn;
+    btnZlibSearch.hidden = !loggedIn;
+    if (loggedIn) {
+      if (zlibSession.domain && !zlibDomainInput.value.trim()) {
+        zlibDomainInput.value = zlibSession.domain;
+      }
+      const namePart = zlibSession.name || zlibSession.email || `ID ${zlibSession.id}`;
+      const quotaPart =
+        typeof zlibSession.downloads_limit === 'number' && typeof zlibSession.downloads_today === 'number'
+          ? ` · 今日剩余 ${Math.max(0, zlibSession.downloads_limit - zlibSession.downloads_today)}/${zlibSession.downloads_limit}`
+          : '';
+      zlibUserInfo.textContent = `已登录：${namePart}${quotaPart}`;
+    } else {
+      zlibResultsEl.hidden = true;
+      zlibResultsEl.innerHTML = '';
+    }
+  };
+  syncZlibAuthUI();
+
+  const getZlibDomain = () => {
+    const domain = zlibDomainInput.value.trim().replace(/\/+$/, '');
+    if (!domain) {
+      showToast('请先填写 Z-Library 镜像域名（如 1lib.sk）');
+      zlibDomainInput.focus();
+      return '';
+    }
     try { localStorage.setItem('moyun_zlib_domain', domain); } catch (_) {}
+    return domain;
+  };
+
+  btnZlibLogin.addEventListener('click', async () => {
+    const domain = getZlibDomain();
+    if (!domain) return;
+    const email = zlibEmailInput.value.trim();
+    const password = zlibPasswordInput.value;
+    if (!email || !password) {
+      showToast('请输入 Z-Library 邮箱和密码');
+      return;
+    }
+    btnZlibLogin.disabled = true;
+    btnZlibLogin.textContent = '登录中…';
+    try {
+      const resp = await fetch(`${PROXY_BASE}/zlib/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain, email, password })
+      });
+      const data = await resp.json();
+      if (!data.ok || !data.user) {
+        showToast(data.error || '登录失败');
+        return;
+      }
+      zlibSession = { ...data.user, domain: data.domain || domain };
+      localStorage.setItem(ZLIB_SESSION_KEY, JSON.stringify(zlibSession));
+      zlibPasswordInput.value = '';
+      syncZlibAuthUI();
+      showToast('Z-Library 登录成功，可直接搜书导入');
+    } catch (err) {
+      showToast(`登录请求失败：${err.message}`);
+    } finally {
+      btnZlibLogin.disabled = false;
+      btnZlibLogin.textContent = '登录 Z-Library 账号';
+    }
+  });
+
+  btnZlibLogout.addEventListener('click', () => {
+    zlibSession = null;
+    localStorage.removeItem(ZLIB_SESSION_KEY);
+    syncZlibAuthUI();
+    showToast('已退出 Z-Library 账号');
+  });
+
+  const importZlibBook = async (item, btn) => {
+    if (!zlibSession) return;
+    const domain = getZlibDomain() || zlibSession.domain;
+    btn.disabled = true;
+    const origText = btn.textContent;
+    btn.textContent = '导入中…';
+    try {
+      const resp = await fetch(`${PROXY_BASE}/zlib/download`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain,
+          remix_userid: zlibSession.id,
+          remix_userkey: zlibSession.remix_userkey,
+          id: item.id,
+          hash: item.hash
+        })
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || `HTTP ${resp.status}`);
+      }
+      const ext = (resp.headers.get('X-Book-Ext') || item.extension || 'epub').toLowerCase();
+      const title = decodeURIComponent(resp.headers.get('X-Book-Title') || '') || item.title || 'Z-Library 书籍';
+      const author = decodeURIComponent(resp.headers.get('X-Book-Author') || '') || item.author || 'Z-Library';
+      const blob = await resp.blob();
+      let book;
+      if (ext === 'epub') {
+        const file = new File([blob], `${title}.epub`, { type: 'application/epub+zip' });
+        const parsed = await parseEpub(file);
+        book = {
+          id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          title: parsed.title || title,
+          author: parsed.author || author,
+          type: 'tts',
+          coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+          createdAt: Date.now(),
+          progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 },
+          bookmarks: [],
+          chapters: parsed.chapters
+        };
+      } else if (ext === 'txt' || ext === 'md') {
+        const text = await blob.text();
+        book = {
+          id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          title,
+          author,
+          type: 'tts',
+          coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+          createdAt: Date.now(),
+          progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 },
+          bookmarks: [],
+          chapters: parseTextIntoChapters(text, title)
+        };
+      } else {
+        throw new Error(`暂不支持自动解析 .${ext} 格式，请选择 EPUB 或 TXT 版本`);
+      }
+
+      await dbPutBook(book);
+      state.books.push(book);
+      await selectBook(book.id, false);
+      dom.importModal.hidden = true;
+      showToast(`已导入《${book.title}》`);
+    } catch (err) {
+      showToast(`导入失败：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  };
+
+  const searchZlib = async () => {
+    if (!zlibSession) {
+      showToast('请先登录 Z-Library 账号');
+      return;
+    }
+    const domain = getZlibDomain() || zlibSession.domain;
+    const query = zlibQuery.value.trim();
+    if (!query) {
+      showToast('请输入要搜索的书名或作者');
+      zlibQuery.focus();
+      return;
+    }
+    btnZlibSearch.disabled = true;
+    btnZlibSearch.textContent = '搜索中…';
+    try {
+      const resp = await fetch(`${PROXY_BASE}/zlib/search`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          domain,
+          remix_userid: zlibSession.id,
+          remix_userkey: zlibSession.remix_userkey,
+          query
+        })
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        showToast(data.error || '搜索失败');
+        return;
+      }
+      zlibResultsEl.innerHTML = '';
+      zlibResultsEl.hidden = false;
+      if (!data.books || !data.books.length) {
+        zlibResultsEl.innerHTML = '<div class="hint-text" style="padding:8px;">未找到匹配的 EPUB/TXT 书籍，可尝试英文书名或点「网页打开」</div>';
+        return;
+      }
+      data.books.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'zlib-book-item';
+        const info = document.createElement('div');
+        info.className = 'zlib-book-info';
+        const t = document.createElement('div');
+        t.className = 'zlib-book-title';
+        t.textContent = item.title;
+        const m = document.createElement('div');
+        m.className = 'zlib-book-meta';
+        m.textContent = [item.author, (item.extension || '').toUpperCase(), item.filesizeString, item.year]
+          .filter(Boolean)
+          .join(' · ');
+        info.append(t, m);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'primary-btn zlib-import-btn';
+        btn.textContent = '导入听书';
+        btn.addEventListener('click', () => importZlibBook(item, btn));
+        row.append(info, btn);
+        zlibResultsEl.appendChild(row);
+      });
+    } catch (err) {
+      showToast(`搜索请求失败：${err.message}`);
+    } finally {
+      btnZlibSearch.disabled = false;
+      btnZlibSearch.textContent = '搜索';
+    }
+  };
+
+  btnZlibSearch.addEventListener('click', searchZlib);
+
+  const openZlib = () => {
+    let domain = getZlibDomain();
+    if (!domain) return;
+    if (!/^https?:\/\//i.test(domain)) domain = `https://${domain}`;
     const q = zlibQuery.value.trim();
     window.open(q ? `${domain}/s/${encodeURIComponent(q)}` : domain, '_blank', 'noopener');
     showToast('下载 EPUB/TXT 后，回到这里选择文件导入');
   };
-  document.getElementById('btn-open-zlib').addEventListener('click', openZlib);
-  zlibQuery.addEventListener('keydown', (e) => { if (e.key === 'Enter') openZlib(); });
+  btnOpenZlib.addEventListener('click', openZlib);
+  zlibQuery.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      if (zlibSession) searchZlib();
+      else openZlib();
+    }
+  });
 
   // Close modals on backdrop click
   [dom.importModal, dom.timerModal].forEach((modal) => {
@@ -1642,7 +1902,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=7').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=8').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

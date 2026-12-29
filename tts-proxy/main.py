@@ -1,8 +1,12 @@
+import ipaddress
 import os
+import re
 import sys
+from urllib.parse import quote, urlparse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
 
+import aiohttp
 import edge_tts
 from aiohttp import web
 
@@ -46,7 +50,59 @@ CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Expose-Headers": "X-Book-Title, X-Book-Author, X-Book-Ext",
 }
+
+ZLIB_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+
+DOMAIN_RE = re.compile(r"^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
+MAX_BOOK_BYTES = 50 * 1024 * 1024
+
+
+def normalize_public_domain(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        raise ValueError("请输入 Z-Library 镜像域名")
+    if "://" in val:
+        parsed = urlparse(val)
+        host = parsed.hostname or ""
+    else:
+        host = val.split("/")[0].split(":")[0]
+    host = host.strip().lower()
+    if not host or not DOMAIN_RE.match(host):
+        raise ValueError("域名格式无效，请输入如 z-lib.xx 的域名")
+    if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError("不支持本地或内网域名")
+    try:
+        ipaddress.ip_address(host)
+        raise ValueError("请使用域名而非 IP 地址")
+    except ValueError as exc:
+        if "IP" in str(exc):
+            raise
+    return host
+
+
+def is_safe_public_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return False
+        host = parsed.hostname.lower()
+        if host == "localhost" or host.endswith((".local", ".internal", ".localhost")):
+            return False
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False
+        except ValueError:
+            pass
+        return True
+    except Exception:
+        return False
 
 
 def speed_to_rate_str(speed: float) -> str:
@@ -106,6 +162,269 @@ async def handle_speech(request):
     return web.Response(body=bytes(audio_chunks), headers=headers)
 
 
+async def zlib_fetch_json(session, method, url, data=None, cookies=None):
+    timeout = aiohttp.ClientTimeout(total=20)
+    async with session.request(
+        method, url, data=data, cookies=cookies, headers=ZLIB_HEADERS, timeout=timeout
+    ) as resp:
+        raw_text = await resp.text()
+        try:
+            payload = await resp.json(content_type=None)
+        except Exception:
+            return None, resp.status, raw_text[:200]
+        return payload, resp.status, None
+
+
+async def handle_zlib_login(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
+
+    try:
+        domain = normalize_public_domain(body.get("domain", ""))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400, headers=CORS_HEADERS)
+
+    email = (body.get("email") or "").strip()
+    password = body.get("password") or ""
+    remix_userid = str(body.get("remix_userid") or "").strip()
+    remix_userkey = (body.get("remix_userkey") or "").strip()
+
+    async with aiohttp.ClientSession() as session:
+        try:
+            if email and password:
+                payload, status, raw = await zlib_fetch_json(
+                    session,
+                    "POST",
+                    f"https://{domain}/eapi/user/login",
+                    data={"email": email, "password": password},
+                    cookies={"siteLanguageV2": "zh"},
+                )
+            elif remix_userid and remix_userkey:
+                payload, status, raw = await zlib_fetch_json(
+                    session,
+                    "GET",
+                    f"https://{domain}/eapi/user/profile",
+                    cookies={
+                        "siteLanguageV2": "zh",
+                        "remix_userid": remix_userid,
+                        "remix_userkey": remix_userkey,
+                    },
+                )
+            else:
+                return web.json_response(
+                    {"ok": False, "error": "请输入邮箱和密码，或提供 remix_userid 与 remix_userkey"},
+                    status=400,
+                    headers=CORS_HEADERS,
+                )
+        except Exception as exc:
+            return web.json_response(
+                {"ok": False, "error": f"连接镜像站失败：{exc}"},
+                status=502,
+                headers=CORS_HEADERS,
+            )
+
+    if payload is None:
+        return web.json_response(
+            {
+                "ok": False,
+                "blocked": True,
+                "error": f"该镜像站返回了安全验证或非 API 响应 (HTTP {status})，无法代理登录。请更换镜像域名，或点下方按钮在网页中下载后再导入。",
+            },
+            status=502,
+            headers=CORS_HEADERS,
+        )
+
+    if not payload.get("success") or not payload.get("user"):
+        return web.json_response(
+            {"ok": False, "error": payload.get("error") or "账号或密码错误，或该域名不支持接口登录"},
+            status=401,
+            headers=CORS_HEADERS,
+        )
+
+    u = payload["user"]
+    return web.json_response(
+        {
+            "ok": True,
+            "domain": domain,
+            "user": {
+                "id": str(u.get("id") or remix_userid),
+                "email": u.get("email") or email,
+                "name": u.get("name") or "",
+                "remix_userkey": u.get("remix_userkey") or remix_userkey,
+                "downloads_limit": u.get("downloads_limit"),
+                "downloads_today": u.get("downloads_today"),
+            },
+        },
+        headers=CORS_HEADERS,
+    )
+
+
+async def handle_zlib_search(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
+
+    try:
+        domain = normalize_public_domain(body.get("domain", ""))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400, headers=CORS_HEADERS)
+
+    remix_userid = str(body.get("remix_userid") or "").strip()
+    remix_userkey = (body.get("remix_userkey") or "").strip()
+    query = (body.get("query") or "").strip()
+    page = int(body.get("page") or 1)
+    if not remix_userid or not remix_userkey:
+        return web.json_response({"ok": False, "error": "请先登录 Z-Library 账号"}, status=401, headers=CORS_HEADERS)
+    if not query:
+        return web.json_response({"ok": False, "error": "请输入要搜索的书名或作者"}, status=400, headers=CORS_HEADERS)
+
+    cookies = {
+        "siteLanguageV2": "zh",
+        "remix_userid": remix_userid,
+        "remix_userkey": remix_userkey,
+    }
+    form = aiohttp.FormData()
+    form.add_field("message", query)
+    form.add_field("extensions[]", "epub")
+    form.add_field("extensions[]", "txt")
+    form.add_field("limit", "15")
+    form.add_field("page", str(max(1, page)))
+
+    async with aiohttp.ClientSession() as session:
+        try:
+            payload, status, _ = await zlib_fetch_json(
+                session,
+                "POST",
+                f"https://{domain}/eapi/book/search",
+                data=form,
+                cookies=cookies,
+            )
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"搜索失败：{exc}"}, status=502, headers=CORS_HEADERS)
+
+    if payload is None:
+        return web.json_response(
+            {"ok": False, "blocked": True, "error": f"镜像站返回安全验证 (HTTP {status})，请更换域名或网页下载"},
+            status=502,
+            headers=CORS_HEADERS,
+        )
+
+    if not payload.get("success"):
+        return web.json_response(
+            {"ok": False, "error": payload.get("error") or "搜索失败，请重新登录"},
+            status=400,
+            headers=CORS_HEADERS,
+        )
+
+    books = []
+    for b in payload.get("books") or []:
+        books.append(
+            {
+                "id": b.get("id"),
+                "hash": b.get("hash"),
+                "title": b.get("title") or "未命名",
+                "author": b.get("author") or "",
+                "extension": (b.get("extension") or "").lower(),
+                "filesizeString": b.get("filesizeString") or "",
+                "year": b.get("year") or "",
+                "language": b.get("language") or "",
+            }
+        )
+    return web.json_response({"ok": True, "books": books}, headers=CORS_HEADERS)
+
+
+async def handle_zlib_download(request):
+    try:
+        body = await request.json()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400, headers=CORS_HEADERS)
+
+    try:
+        domain = normalize_public_domain(body.get("domain", ""))
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400, headers=CORS_HEADERS)
+
+    remix_userid = str(body.get("remix_userid") or "").strip()
+    remix_userkey = (body.get("remix_userkey") or "").strip()
+    book_id = str(body.get("id") or "").strip()
+    book_hash = str(body.get("hash") or "").strip()
+
+    if not remix_userid or not remix_userkey:
+        return web.json_response({"ok": False, "error": "请先登录 Z-Library 账号"}, status=401, headers=CORS_HEADERS)
+    if not book_id or not book_hash or not re.match(r"^[a-zA-Z0-9_-]+$", book_id) or not re.match(r"^[a-zA-Z0-9_-]+$", book_hash):
+        return web.json_response({"ok": False, "error": "书籍参数无效"}, status=400, headers=CORS_HEADERS)
+
+    cookies = {
+        "siteLanguageV2": "zh",
+        "remix_userid": remix_userid,
+        "remix_userkey": remix_userkey,
+    }
+    async with aiohttp.ClientSession() as session:
+        try:
+            payload, status, _ = await zlib_fetch_json(
+                session,
+                "GET",
+                f"https://{domain}/eapi/book/{book_id}/{book_hash}/file",
+                cookies=cookies,
+            )
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"获取下载链接失败：{exc}"}, status=502, headers=CORS_HEADERS)
+
+        if payload is None:
+            return web.json_response(
+                {"ok": False, "blocked": True, "error": f"镜像站返回安全验证 (HTTP {status})，请在网页端下载后导入"},
+                status=502,
+                headers=CORS_HEADERS,
+            )
+        if not payload.get("success") or not payload.get("file"):
+            return web.json_response(
+                {"ok": False, "error": payload.get("error") or "无法获取下载链接（可能已达今日下载上限）"},
+                status=400,
+                headers=CORS_HEADERS,
+            )
+
+        file_meta = payload["file"]
+        ddl = file_meta.get("downloadLink") or ""
+        ext = (file_meta.get("extension") or "").lower()
+        if not ddl or not is_safe_public_url(ddl):
+            return web.json_response({"ok": False, "error": "下载链接无效"}, status=502, headers=CORS_HEADERS)
+
+        try:
+            timeout = aiohttp.ClientTimeout(total=60)
+            async with session.get(ddl, headers=ZLIB_HEADERS, cookies=cookies, timeout=timeout) as dl_resp:
+                if dl_resp.status != 200:
+                    return web.json_response(
+                        {"ok": False, "error": f"文件下载失败 (HTTP {dl_resp.status})"},
+                        status=502,
+                        headers=CORS_HEADERS,
+                    )
+                buf = bytearray()
+                async for chunk in dl_resp.content.iter_chunked(65536):
+                    buf.extend(chunk)
+                    if len(buf) > MAX_BOOK_BYTES:
+                        return web.json_response(
+                            {"ok": False, "error": "文件超过 50MB 限制，请在网页端下载后导入"},
+                            status=413,
+                            headers=CORS_HEADERS,
+                        )
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": f"下载书籍超时或失败：{exc}"}, status=502, headers=CORS_HEADERS)
+
+    title = (file_meta.get("description") or "Z-Library 书籍").strip()
+    author = (file_meta.get("author") or "").strip()
+    headers = {
+        **CORS_HEADERS,
+        "Content-Type": "application/epub+zip" if ext == "epub" else "text/plain; charset=utf-8",
+        "X-Book-Title": quote(title),
+        "X-Book-Author": quote(author),
+        "X-Book-Ext": ext or "epub",
+    }
+    return web.Response(body=bytes(buf), headers=headers)
+
+
 def create_app():
     app = web.Application()
     app.router.add_route("OPTIONS", "/{tail:.*}", handle_options)
@@ -113,6 +432,9 @@ def create_app():
     app.router.add_get("/health", handle_health)
     app.router.add_get("/tts", handle_speech)
     app.router.add_post("/v1/audio/speech", handle_speech)
+    app.router.add_post("/zlib/login", handle_zlib_login)
+    app.router.add_post("/zlib/search", handle_zlib_search)
+    app.router.add_post("/zlib/download", handle_zlib_download)
     return app
 
 

@@ -3,17 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <title>墨韵听书 — iOS &amp; macOS 沉浸式有声书阅读器</title>
-  <meta name="description" content="专为 iOS 与 macOS 设计的沉浸式听书与有声书 PWA 应用，支持 TXT/Markdown 智能分章朗读、本地有声书播放、锁屏媒体控制与睡眠定时。" />
+  <title>墨韵听书 — iOS / Android / macOS 沉浸式有声书阅读器</title>
+  <meta name="description" content="专为 iOS、Android 与 macOS 设计的沉浸式听书与有声书 PWA 应用，支持 EPUB/TXT/Markdown 智能分章朗读、Z-Library 账号导入、本地有声书播放与锁屏媒体控制。" />
 
-  <!-- iOS & macOS PWA Support -->
+  <!-- iOS, Android & macOS PWA Support -->
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="墨韵听书" />
   <meta name="theme-color" content="#fbf8f1" id="meta-theme-color" />
   <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
-  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
 
   <link rel="stylesheet" href="./styles.css" />
 </head>
@@ -29,7 +31,7 @@
           <img src="./icon.svg" alt="墨韵听书" class="brand-icon" />
           <div class="brand-text">
             <span class="brand-title">墨韵听书</span>
-            <span class="brand-subtitle">iOS · macOS</span>
+            <span class="brand-subtitle">iOS · Android · macOS</span>
           </div>
         </div>
       </div>
@@ -47,6 +49,7 @@
           <button class="theme-btn" data-theme-choice="light" title="清新浅色">浅色</button>
           <button class="theme-btn" data-theme-choice="dark" title="静谧深色">深色</button>
         </div>
+        <button class="ghost-btn" id="btn-install-app" hidden title="安装到手机/电脑桌面">安装应用</button>
         <button class="primary-btn" id="btn-open-import">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           <span>导入书籍</span>
@@ -225,13 +228,36 @@
             <input type="file" id="file-input" multiple accept=".epub,application/epub+zip,.txt,.md,.mp3,.m4a,.m4b,.wav,.ogg,audio/*,text/plain,text/markdown" hidden />
           </div>
 
-          <div class="divider-text"><span>Z-Library 导入</span></div>
+          <div class="divider-text"><span>Z-Library 账号导入</span></div>
 
           <div class="paste-form zlib-box">
-            <input type="url" id="zlib-domain" placeholder="你的 Z-Library 镜像地址（如 https://z-lib.xx）" class="text-input" inputmode="url" autocomplete="off" />
-            <input type="search" id="zlib-query" placeholder="搜索书名 / 作者（可选）" class="text-input" />
-            <button class="ghost-btn full-width" id="btn-open-zlib" type="button">前往 Z-Library 查找并下载</button>
-            <p class="hint-text">在 Z-Library 登录并下载 EPUB / TXT 后，回到这里点上方虚线框选择该文件即可自动分章听书。请仅导入你有权使用的书籍。</p>
+            <input type="url" id="zlib-domain" placeholder="Z-Library 镜像域名（如 1lib.sk 或你的可用域名）" class="text-input" inputmode="url" autocomplete="off" />
+
+            <!-- 未登录状态：账号密码登录 -->
+            <div id="zlib-auth-box" class="zlib-auth-box">
+              <div class="zlib-credentials-row">
+                <input type="email" id="zlib-email" placeholder="Z-Library 登录邮箱" class="text-input" autocomplete="username" />
+                <input type="password" id="zlib-password" placeholder="密码" class="text-input" autocomplete="current-password" />
+              </div>
+              <button class="primary-btn full-width" id="btn-zlib-login" type="button">登录 Z-Library 账号</button>
+            </div>
+
+            <!-- 已登录状态：账号信息 + 退出 -->
+            <div id="zlib-logged-in" class="zlib-status-bar" hidden>
+              <span id="zlib-user-info" class="zlib-user-info">已登录</span>
+              <button class="ghost-btn zlib-logout-btn" id="btn-zlib-logout" type="button">退出</button>
+            </div>
+
+            <!-- 搜索与一键导入 -->
+            <div class="zlib-search-row">
+              <input type="search" id="zlib-query" placeholder="输入书名或作者搜索（优先 EPUB/TXT）" class="text-input" />
+              <button class="primary-btn" id="btn-zlib-search" type="button" hidden>搜索</button>
+              <button class="ghost-btn" id="btn-open-zlib" type="button" title="在浏览器新标签页打开 Z-Library 网页">网页打开</button>
+            </div>
+
+            <div id="zlib-results" class="zlib-results" hidden></div>
+
+            <p class="hint-text">登录后可直接搜书并一键导入（自动解析 EPUB/TXT 分章）；若镜像站触发人机验证，可点「网页打开」手动下载后再从上方导入。仅限个人有权使用的书籍。</p>
           </div>
 
           <div class="divider-text"><span>或直接粘贴文本</span></div>

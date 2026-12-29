@@ -1,7 +1,10 @@
 {
+  "id": "./",
   "name": "听书 · 墨韵有声 (MoYun Audio)",
   "short_name": "墨韵听书",
-  "description": "面向 iOS 与 macOS 的沉浸式开源听书与有声书阅读器",
+  "description": "面向 iOS、Android 与 macOS 的沉浸式开源听书与有声书阅读器",
+  "lang": "zh-CN",
+  "scope": "./",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#fbf8f1",
@@ -9,10 +12,22 @@
   "orientation": "any",
   "icons": [
     {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
       "src": "./icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

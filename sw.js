@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moyun-audiobook-v7';
+const CACHE_NAME = 'moyun-audiobook-v8';
 const ASSETS = [
   './',
   './index.html',
@@ -6,7 +6,9 @@ const ASSETS = [
   './app.js',
   './epub.js',
   './manifest.json',
-  './icon.svg'
+  './icon.svg',
+  './icon-192.png',
+  './icon-512.png'
 ];
 
 self.addEventListener('install', (event) => {
