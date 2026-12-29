@@ -263,6 +263,22 @@ function formatSeconds(sec) {
    Application State
    ========================================================================== */
 
+const FREE_AI_TTS_ENDPOINT = 'https://moyun-tts-proxy-1071353872454.asia-south1.run.app/v1/audio/speech';
+
+const FREE_AI_VOICES = [
+  { id: 'ai-free:zh-CN-XiaoxiaoNeural', voice: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温暖女声（推荐听书）' },
+  { id: 'ai-free:zh-CN-YunxiNeural', voice: 'zh-CN-YunxiNeural', label: '云希 · 阳光男声（小说旁白）' },
+  { id: 'ai-free:zh-CN-XiaoyiNeural', voice: 'zh-CN-XiaoyiNeural', label: '晓伊 · 知性女声' },
+  { id: 'ai-free:zh-CN-YunjianNeural', voice: 'zh-CN-YunjianNeural', label: '云健 · 沉稳男声（历史/社科）' },
+  { id: 'ai-free:zh-CN-YunyangNeural', voice: 'zh-CN-YunyangNeural', label: '云扬 · 专业播音男声' },
+  { id: 'ai-free:zh-HK-HiuGaaiNeural', voice: 'zh-HK-HiuGaaiNeural', label: '晓佳 · 粤语女声' },
+  { id: 'ai-free:zh-TW-HsiaoChenNeural', voice: 'zh-TW-HsiaoChenNeural', label: '晓臻 · 台湾女声' },
+  { id: 'ai-free:zh-CN-liaoning-XiaobeiNeural', voice: 'zh-CN-liaoning-XiaobeiNeural', label: '晓北 · 东北方言女声' },
+  { id: 'ai-free:zh-CN-shaanxi-XiaoniNeural', voice: 'zh-CN-shaanxi-XiaoniNeural', label: '晓妮 · 陕西方言女声' },
+  { id: 'ai-free:en-US-AriaNeural', voice: 'en-US-AriaNeural', label: 'Aria · 自然英文女声' },
+  { id: 'ai-free:en-US-GuyNeural', voice: 'en-US-GuyNeural', label: 'Guy · 沉稳英文男声' }
+];
+
 const AI_LOCAL_PRESETS = [
   { id: 'ai-preset:zh-xiaoqing', label: 'AI 晓晴 · 知性女声（自然听书）', lang: 'zh', pitch: 1.03, rateScale: 0.96 },
   { id: 'ai-preset:zh-zimo', label: 'AI 子墨 · 温润男声（夜读旁白）', lang: 'zh', pitch: 0.92, rateScale: 0.94 },
@@ -527,10 +543,22 @@ function populateVoices() {
 
   const defaultOpt = document.createElement('option');
   defaultOpt.value = '';
-  defaultOpt.textContent = `自动匹配（中 ${zhVoices.length} / 英 ${enVoices.length}）`;
+  defaultOpt.textContent = '自动匹配 · 免费真人 AI（晓晓 / Aria）';
   dom.voiceSelect.appendChild(defaultOpt);
 
-  // 1. 本地 AI 风格调校音色（免 Key 即用）
+  // 0. 免费真人 AI 音色（免 API Key，云端直连）
+  const freeAiGroup = document.createElement('optgroup');
+  freeAiGroup.label = '🎙️ 免费真人 AI 音色（免 Key 即用）';
+  FREE_AI_VOICES.forEach((fv) => {
+    const opt = document.createElement('option');
+    opt.value = fv.id;
+    opt.textContent = fv.label;
+    if (fv.id === state.selectedVoiceURI) opt.selected = true;
+    freeAiGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(freeAiGroup);
+
+  // 1. 本地 AI 风格调校音色（离线可用）
   const aiPresetGroup = document.createElement('optgroup');
   aiPresetGroup.label = '✨ AI 风格音色（本地即用）';
   AI_LOCAL_PRESETS.forEach((p) => {
@@ -953,42 +981,62 @@ function togglePlayPause() {
   }
 }
 
-async function fetchCloudTTSUrl(text, voiceId) {
-  const { baseUrl, model, apiKey } = state.aiConfig;
-  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
-  const cacheKey = `${cleanBase}|${model}|${voiceId}|${state.speed}|${text}`;
+async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
   if (state.ttsPrefetchCache.has(cacheKey)) {
     return state.ttsPrefetchCache.get(cacheKey);
   }
-
-  const endpoint = `${cleanBase}/audio/speech`;
   const resp = await fetch(endpoint, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey.trim()}`
-    },
-    body: JSON.stringify({
-      model,
-      input: text,
-      voice: voiceId,
-      speed: state.speed,
-      response_format: 'mp3'
-    })
+    headers,
+    body: JSON.stringify(body)
   });
-
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}`);
   }
   const blob = await resp.blob();
   const url = URL.createObjectURL(blob);
-  if (state.ttsPrefetchCache.size > 12) {
+  if (state.ttsPrefetchCache.size > 16) {
     const firstKey = state.ttsPrefetchCache.keys().next().value;
     URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
     state.ttsPrefetchCache.delete(firstKey);
   }
   state.ttsPrefetchCache.set(cacheKey, url);
   return url;
+}
+
+function fetchCloudTTSUrl(text, voiceId) {
+  const { baseUrl, model, apiKey } = state.aiConfig;
+  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
+  const cacheKey = `${cleanBase}|${model}|${voiceId}|${state.speed}|${text}`;
+  return fetchTTSUrl(
+    `${cleanBase}/audio/speech`,
+    { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey.trim()}` },
+    { model, input: text, voice: voiceId, speed: state.speed, response_format: 'mp3' },
+    cacheKey
+  );
+}
+
+function fetchFreeAiTTSUrl(text, voiceId) {
+  const cacheKey = `free|${voiceId}|${state.speed}|${text}`;
+  return fetchTTSUrl(
+    FREE_AI_TTS_ENDPOINT,
+    { 'Content-Type': 'application/json' },
+    { input: text, voice: voiceId, speed: state.speed },
+    cacheKey
+  );
+}
+
+async function playAudioBlobUrl(audioUrl, currentSession, index) {
+  state.ttsAudioEl.src = audioUrl;
+  state.ttsAudioEl.onended = () => {
+    if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+    speakFromSentence(index + 1);
+  };
+  state.ttsAudioEl.onerror = () => {
+    if (currentSession !== state.ttsSessionId) return;
+    setPlayingUI(false);
+  };
+  await state.ttsAudioEl.play();
 }
 
 async function speakFromSentence(index) {
@@ -1011,29 +1059,48 @@ async function speakFromSentence(index) {
   updateTTSProgressUI(index, state.sentences.length);
   dbPutBook(book);
 
-  // 云端 AI 音色播放分支
+  // 0. 免费真人 AI 音色（自动匹配 或 手动选择 ai-free:）
+  const isAutoMatch = !state.selectedVoiceURI;
+  const isFreeAi = state.selectedVoiceURI.startsWith('ai-free:');
+  if (isAutoMatch || isFreeAi) {
+    const hasChinese = /[\u4e00-\u9fa5]/.test(text);
+    const voiceId = isFreeAi
+      ? state.selectedVoiceURI.replace('ai-free:', '')
+      : hasChinese
+        ? 'zh-CN-XiaoxiaoNeural'
+        : 'en-US-AriaNeural';
+
+    try {
+      const audioUrl = await fetchFreeAiTTSUrl(text, voiceId);
+      if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+      if (index + 1 < state.sentences.length) {
+        const nextText = state.sentences[index + 1];
+        const nextVoice = isFreeAi
+          ? voiceId
+          : /[\u4e00-\u9fa5]/.test(nextText)
+            ? 'zh-CN-XiaoxiaoNeural'
+            : 'en-US-AriaNeural';
+        fetchFreeAiTTSUrl(nextText, nextVoice).catch(() => {});
+      }
+      await playAudioBlobUrl(audioUrl, currentSession, index);
+      return;
+    } catch (_) {
+      if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+      // 离线或代理不可用时自动降级到本地语音
+    }
+  }
+
+  // 1. 自定义云端 AI 音色播放分支
   if (state.selectedVoiceURI.startsWith('ai-cloud:')) {
     const voiceId = state.selectedVoiceURI.replace('ai-cloud:', '');
     if (state.aiConfig.apiKey && state.aiConfig.apiKey.trim()) {
       try {
         const audioUrl = await fetchCloudTTSUrl(text, voiceId);
         if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-
-        // 后台预取下一句，消除句间停顿
         if (index + 1 < state.sentences.length) {
           fetchCloudTTSUrl(state.sentences[index + 1], voiceId).catch(() => {});
         }
-
-        state.ttsAudioEl.src = audioUrl;
-        state.ttsAudioEl.onended = () => {
-          if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-          speakFromSentence(index + 1);
-        };
-        state.ttsAudioEl.onerror = () => {
-          if (currentSession !== state.ttsSessionId) return;
-          setPlayingUI(false);
-        };
-        await state.ttsAudioEl.play();
+        await playAudioBlobUrl(audioUrl, currentSession, index);
         return;
       } catch (err) {
         if (currentSession !== state.ttsSessionId) return;
@@ -1681,7 +1748,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=5').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=6').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
