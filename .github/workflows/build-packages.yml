@@ -79,82 +79,78 @@ jobs:
           name: MoYunAudio-Android
           path: MoYunAudio-Android.apk
 
-  build-macos:
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build macOS .app and .dmg
-        run: |
-          mkdir -p "build-macos/墨韵听书.app/Contents/MacOS" "build-macos/墨韵听书.app/Contents/Resources"
-          swiftc -O -framework Cocoa -framework WebKit macos/MoYunAudio.swift -o "build-macos/墨韵听书.app/Contents/MacOS/MoYunAudio"
-          mkdir -p icon.iconset
-          for sz in 16 32 128 256 512; do
-            sips -z $sz $sz icon-512.png --out icon.iconset/icon_${sz}x${sz}.png >/dev/null
-          done
-          cp icon-512.png icon.iconset/icon_256x256@2x.png
-          iconutil -c icns icon.iconset -o "build-macos/墨韵听书.app/Contents/Resources/AppIcon.icns" || true
-          cat > "build-macos/墨韵听书.app/Contents/Info.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key><string>MoYunAudio</string>
-            <key>CFBundleIdentifier</key><string>com.moyun.audio.macos</string>
-            <key>CFBundleName</key><string>墨韵听书</string>
-            <key>CFBundleDisplayName</key><string>墨韵听书</string>
-            <key>CFBundlePackageType</key><string>APPL</string>
-            <key>CFBundleShortVersionString</key><string>1.0.0</string>
-            <key>CFBundleVersion</key><string>1</string>
-            <key>CFBundleIconFile</key><string>AppIcon</string>
-            <key>LSMinimumSystemVersion</key><string>12.0</string>
-            <key>NSHighResolutionCapable</key><true/>
-          </dict>
-          </plist>
-          EOF
-          ditto -c -k --sequesterRsrc --keepParent "build-macos/墨韵听书.app" MoYunAudio-macOS.zip
-          hdiutil create -volname "墨韵听书" -srcfolder build-macos -ov -format UDZO MoYunAudio-macOS.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MoYunAudio-macOS
-          path: |
-            MoYunAudio-macOS.dmg
-            MoYunAudio-macOS.zip
-
-  build-ios:
-    runs-on: macos-14
+  build-macos-and-ios:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Build unsigned iOS .ipa via Capacitor
+      - name: Build macOS app bundle (.zip)
         run: |
-          mkdir -p cap-ios/www
-          cp index.html styles.css app.js epub.js manifest.json sw.js icon.svg icon-192.png icon-512.png cap-ios/www/
-          cd cap-ios
-          npm init -y
-          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6
-          cat > capacitor.config.json <<'EOF'
+          mkdir -p mac-app
+          cp index.html styles.css app.js epub.js manifest.json sw.js icon.svg icon-192.png icon-512.png mac-app/
+          cp macos/electron-main.js mac-app/main.js
+          cat > mac-app/package.json <<'EOF'
           {
-            "appId": "com.moyun.audio",
-            "appName": "墨韵听书",
-            "webDir": "www"
+            "name": "moyun-audio",
+            "version": "1.0.0",
+            "main": "main.js"
           }
           EOF
-          npx cap add ios
-          npx cap sync ios
-          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release -sdk iphoneos -archivePath build/App.xcarchive archive CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
-          mkdir -p Payload
-          cp -R build/App.xcarchive/Products/Applications/App.app Payload/
-          zip -qr ../MoYunAudio-iOS-unsigned.ipa Payload
+          npx --yes @electron/packager@18 mac-app "MoYunAudio" --platform=darwin --arch=arm64,x64 --out=mac-out --overwrite
+          cd mac-out
+          zip -qry ../MoYunAudio-macOS-arm64.zip MoYunAudio-darwin-arm64
+          zip -qry ../MoYunAudio-macOS-intel.zip MoYunAudio-darwin-x64
+      - name: Build iOS WebClip Installer (.mobileconfig)
+        run: |
+          python3 - <<'EOF'
+          import base64
+          icon_b64 = base64.b64encode(open('icon-192.png', 'rb').read()).decode('ascii')
+          plist = f'''<?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>PayloadContent</key>
+            <array>
+              <dict>
+                <key>FullScreen</key><true/>
+                <key>Icon</key><data>{icon_b64}</data>
+                <key>IsRemovable</key><true/>
+                <key>Label</key><string>墨韵听书</string>
+                <key>PayloadDescription</key><string>安装墨韵听书到 iPhone/iPad 主屏幕</string>
+                <key>PayloadDisplayName</key><string>墨韵听书 WebClip</string>
+                <key>PayloadIdentifier</key><string>com.moyun.audio.webclip</string>
+                <key>PayloadType</key><string>com.apple.webClip.managed</string>
+                <key>PayloadUUID</key><string>6A3F1B2C-8C4E-4F2A-9D1E-1234567890AB</string>
+                <key>PayloadVersion</key><integer>1</integer>
+                <key>Precomposed</key><true/>
+                <key>URL</key><string>https://xiaoren618.github.io/my-project/</string>
+              </dict>
+            </array>
+            <key>PayloadDescription</key><string>墨韵听书 (MoYun Audio) iOS 一键安装描述文件</string>
+            <key>PayloadDisplayName</key><string>墨韵听书</string>
+            <key>PayloadIdentifier</key><string>com.moyun.audio.profile</string>
+            <key>PayloadOrganization</key><string>MoYun Audio</string>
+            <key>PayloadRemovalDisallowed</key><false/>
+            <key>PayloadType</key><string>Configuration</string>
+            <key>PayloadUUID</key><string>7B4E2C3D-9D5F-4A3B-8E2F-1234567890CD</string>
+            <key>PayloadVersion</key><integer>1</integer>
+          </dict>
+          </plist>
+          '''
+          open('MoYunAudio-iOS.mobileconfig', 'w', encoding='utf-8').write(plist)
+          EOF
       - uses: actions/upload-artifact@v4
         with:
-          name: MoYunAudio-iOS
-          path: MoYunAudio-iOS-unsigned.ipa
+          name: MoYunAudio-Apple
+          path: |
+            MoYunAudio-macOS-arm64.zip
+            MoYunAudio-macOS-intel.zip
+            MoYunAudio-iOS.mobileconfig
 
   publish-release:
-    needs: [build-android, build-macos, build-ios]
-    if: ${{ !cancelled() && (needs.build-android.result == 'success' || needs.build-macos.result == 'success' || needs.build-ios.result == 'success') }}
+    needs: [build-android, build-macos-and-ios]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -166,14 +162,14 @@ jobs:
         run: |
           TAG="latest"
           FILES=()
-          for f in MoYunAudio-Android.apk MoYunAudio-iOS-unsigned.ipa MoYunAudio-macOS.dmg MoYunAudio-macOS.zip; do
+          for f in MoYunAudio-Android.apk MoYunAudio-iOS.mobileconfig MoYunAudio-macOS-arm64.zip MoYunAudio-macOS-intel.zip; do
             if [ -f "$f" ]; then FILES+=("$f"); fi
           done
           if [ ${#FILES[@]} -eq 0 ]; then exit 1; fi
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${FILES[@]}" --clobber
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" -R "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" "${FILES[@]}" \
+            gh release create "$TAG" "${FILES[@]}" -R "${{ github.repository }}" \
               --title "墨韵听书 (iOS / Android / macOS 安装包)" \
-              --notes "包含 Android (.apk)、iOS 未签名安装包 (.ipa，可用 AltStore/SideStore/Sideloadly 安装，或直接用 Safari 添加到主屏幕) 与 macOS (.dmg / .zip)。"
+              --notes "包含 Android (.apk)、iOS 描述文件 (.mobileconfig，Safari 打开后在「设置 → 已下载描述文件」一键安装) 与 macOS Apple Silicon / Intel 桌面包 (.zip)。"
           fi

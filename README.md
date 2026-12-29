@@ -13,8 +13,8 @@
   1. 用 **Safari 浏览器** 打开 `https://xiaoren618.github.io/my-project/`（注意不要打开 github.com 仓库页面）。
   2. 点击底部（或右上角）的 **分享按钮** → 选择 **「添加到主屏幕」**。
   3. 从桌面图标打开即可全屏独立运行，支持锁屏与控制中心控制播放/暂停、上下章。
-- **方式 B：安装包（`.ipa`）**
-  - 前往仓库右侧 **Releases** 下载 `MoYunAudio-iOS-unsigned.ipa`（未签名版，需配合 AltStore、SideStore、Sideloadly 或 TrollStore 签名安装）。
+- **方式 B：安装包（`.mobileconfig` 描述文件）**
+  - 前往仓库右侧 **Releases** 下载 `MoYunAudio-iOS.mobileconfig`，用 Safari 打开后进入 **「设置 → 已下载描述文件」** 安装，即可在桌面生成独立应用图标。
 
 ### 2. 安卓手机 (Android)
 - **方式 A：安装包（`.apk`，推荐）**
@@ -25,9 +25,9 @@
   2. 点击顶部 **「安装应用」** 按钮（或浏览器右上角菜单 `⋮` → **「安装应用 / 添加到主屏幕」**）。
 
 ### 3. Mac 电脑 (macOS)
-- **方式 A：桌面安装包（`.dmg` / `.zip`）**
-  1. 前往仓库右侧 **Releases** 下载 `MoYunAudio-macOS.dmg`（或 `MoYunAudio-macOS.zip`）。
-  2. 打开后将 **「墨韵听书.app」** 拖入「应用程序」文件夹即可使用。
+- **方式 A：桌面安装包（`.zip`）**
+  1. 前往仓库右侧 **Releases** 下载对应芯片的安装包：M 系列芯片下载 `MoYunAudio-macOS-arm64.zip`，Intel 芯片下载 `MoYunAudio-macOS-intel.zip`。
+  2. 解压后将 **「MoYunAudio.app」** 拖入「应用程序」文件夹即可使用。
   3. 若首次打开提示“无法验证开发者”，右键点击应用 → 选择 **「打开」** 即可（或在「系统设置 → 隐私与安全性」点击「仍要打开」）。
 - **方式 B：浏览器直接使用或添加到程序坞**
   - Safari：文件 → **「添加到程序坞」**；Chrome：地址栏右侧 **「安装」** 图标。
