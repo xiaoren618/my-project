@@ -158,7 +158,7 @@ async def _collect_edge_audio(text: str, voice: str, rate_str: str, pitch: str) 
 
 async def synthesize_edge_tts(text: str, voice: str, rate_str: str, pitch: str) -> bytes:
     last_exc = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             data = await asyncio.wait_for(
                 _collect_edge_audio(text, voice, rate_str, pitch),
@@ -168,7 +168,7 @@ async def synthesize_edge_tts(text: str, voice: str, rate_str: str, pitch: str) 
                 return data
         except Exception as exc:
             last_exc = exc
-        await asyncio.sleep(0.25 * (attempt + 1))
+        await asyncio.sleep(0.3 * (attempt + 1))
     if last_exc:
         raise last_exc
     return b""
@@ -239,7 +239,14 @@ async def handle_speech(request):
                 status=401,
                 headers=CORS_HEADERS,
             )
-        audio_bytes, status, err_msg = await synthesize_fish_tts(text, ref_id, speed, fish_key)
+        audio_bytes, status, err_msg = b"", 502, ""
+        for attempt in range(2):
+            audio_bytes, status, err_msg = await synthesize_fish_tts(text, ref_id, speed, fish_key)
+            if status == 200 and audio_bytes:
+                break
+            if status < 500:
+                break
+            await asyncio.sleep(0.35 * (attempt + 1))
         if status != 200 or not audio_bytes:
             return web.json_response(
                 {"error": f"Fish Audio 合成失败 (HTTP {status})", "detail": err_msg},
@@ -271,12 +278,7 @@ async def handle_speech(request):
     try:
         audio_bytes = await synthesize_edge_tts(text, voice, rate_str, pitch)
     except Exception:
-        fallback_voice = "zh-CN-XiaoxiaoNeural" if has_cjk else "en-US-AvaMultilingualNeural"
-        if voice != fallback_voice:
-            try:
-                audio_bytes = await synthesize_edge_tts(text, fallback_voice, rate_str, "+0Hz")
-            except Exception:
-                audio_bytes = b""
+        audio_bytes = b""
 
     if not audio_bytes:
         return web.json_response({"error": "Synthesis returned empty audio"}, status=502, headers=CORS_HEADERS)

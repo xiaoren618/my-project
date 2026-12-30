@@ -362,6 +362,9 @@ const state = {
   ttsAudioEl: new Audio(),
   keepAliveAudioEl: new Audio(),
   keepAliveUrl: null,
+  audioCtx: null,
+  ttsGainNode: null,
+  activeBufferSource: null,
   ttsPrefetchCache: new Map(),
   ttsInFlight: new Map(),
   currentObjectUrl: null
@@ -373,7 +376,7 @@ const state = {
   el.preload = 'auto';
 });
 state.keepAliveAudioEl.loop = true;
-state.keepAliveAudioEl.volume = 0.01;
+state.keepAliveAudioEl.volume = 0.02;
 
 const SPEED_STEPS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -486,6 +489,9 @@ function applyVolume(vol, muted = state.isMuted) {
   const pct = Math.round(effective * 100);
   state.audioEl.volume = effective;
   state.ttsAudioEl.volume = effective;
+  if (state.ttsGainNode && state.audioCtx) {
+    state.ttsGainNode.gain.setValueAtTime(effective, state.audioCtx.currentTime);
+  }
   if (dom.volumeSlider) {
     dom.volumeSlider.value = String(pct);
     dom.volumeSlider.style.setProperty('--vol-pct', `${pct}%`);
@@ -1029,6 +1035,34 @@ function stopKeepAliveAudio() {
   }
 }
 
+function ensureAudioContext() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  if (!state.audioCtx) {
+    state.audioCtx = new Ctx();
+    state.ttsGainNode = state.audioCtx.createGain();
+    state.ttsGainNode.gain.value = state.isMuted ? 0 : state.volume;
+    state.ttsGainNode.connect(state.audioCtx.destination);
+  }
+  if (state.audioCtx.state === 'suspended') {
+    state.audioCtx.resume().catch(() => {});
+  }
+  return state.audioCtx;
+}
+
+function stopActiveBufferSource() {
+  if (state.activeBufferSource) {
+    try {
+      state.activeBufferSource.onended = null;
+      state.activeBufferSource.stop();
+      state.activeBufferSource.disconnect();
+    } catch (_) {
+      // Ignore already stopped source
+    }
+    state.activeBufferSource = null;
+  }
+}
+
 function startPlayback() {
   const book = getActiveBook();
   if (!book) return;
@@ -1039,6 +1073,7 @@ function startPlayback() {
       showToast('当前浏览器不支持系统语音朗读');
       return;
     }
+    ensureAudioContext();
     startKeepAliveAudio();
     setPlayingUI(true);
     speakFromSentence(book.progress.sentenceIndex || 0);
@@ -1055,6 +1090,7 @@ function startPlayback() {
 
 function stopPlayback() {
   state.ttsSessionId += 1;
+  stopActiveBufferSource();
   stopKeepAliveAudio();
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
@@ -1076,7 +1112,7 @@ function togglePlayPause() {
   }
 }
 
-async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
+async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
   if (state.ttsPrefetchCache.has(cacheKey)) {
     return state.ttsPrefetchCache.get(cacheKey);
   }
@@ -1104,15 +1140,13 @@ async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
         }
-        const blob = await resp.blob();
-        const url = URL.createObjectURL(blob);
+        const buf = await resp.arrayBuffer();
         if (state.ttsPrefetchCache.size > 24) {
           const firstKey = state.ttsPrefetchCache.keys().next().value;
-          URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
           state.ttsPrefetchCache.delete(firstKey);
         }
-        state.ttsPrefetchCache.set(cacheKey, url);
-        return url;
+        state.ttsPrefetchCache.set(cacheKey, buf);
+        return buf;
       } catch (err) {
         clearTimeout(timer);
         lastErr = err;
@@ -1131,14 +1165,14 @@ async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
   }
 }
 
-function fetchFreeAiTTSUrl(text, voiceId) {
+function fetchFreeAiTTSBuffer(text, voiceId) {
   const headers = { 'Content-Type': 'application/json' };
   if (voiceId.startsWith('fish:') && state.fishApiKey) {
     headers['X-Fish-Api-Key'] = state.fishApiKey;
   }
   const keyTag = voiceId.startsWith('fish:') ? (state.fishApiKey ? 'key' : 'nokey') : 'edge';
   const cacheKey = `free|${keyTag}|${voiceId}|${state.speed}|${text}`;
-  return fetchTTSUrl(
+  return fetchTTSBuffer(
     FREE_AI_TTS_ENDPOINT,
     headers,
     { input: text, voice: voiceId, speed: state.speed },
@@ -1146,19 +1180,48 @@ function fetchFreeAiTTSUrl(text, voiceId) {
   );
 }
 
-async function playAudioBlobUrl(audioUrl, currentSession, index) {
-  state.ttsAudioEl.src = audioUrl;
+async function playAudioBuffer(arrayBuffer, currentSession, index) {
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.playbackState = 'playing';
+  }
+  const ctx = ensureAudioContext();
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+      stopActiveBufferSource();
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(state.ttsGainNode);
+      state.activeBufferSource = src;
+      src.onended = () => {
+        if (state.activeBufferSource === src) {
+          state.activeBufferSource = null;
+        }
+        if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+        speakFromSentence(index + 1);
+      };
+      src.start(0);
+      return;
+    } catch (_) {
+      // Fall back to HTMLAudioElement if WebAudio decode fails
+    }
+  }
+  const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
+  state.ttsAudioEl.src = blobUrl;
   state.ttsAudioEl.onended = () => {
+    URL.revokeObjectURL(blobUrl);
     if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
     speakFromSentence(index + 1);
   };
   state.ttsAudioEl.onerror = () => {
+    URL.revokeObjectURL(blobUrl);
     if (currentSession !== state.ttsSessionId) return;
     setPlayingUI(false);
   };
-  if ('mediaSession' in navigator) {
-    navigator.mediaSession.playbackState = 'playing';
-  }
   await state.ttsAudioEl.play();
 }
 
@@ -1173,6 +1236,7 @@ async function speakFromSentence(index) {
 
   state.ttsSessionId += 1;
   const currentSession = state.ttsSessionId;
+  stopActiveBufferSource();
   if ('speechSynthesis' in window) window.speechSynthesis.cancel();
   if (!state.ttsAudioEl.paused) state.ttsAudioEl.pause();
 
@@ -1186,25 +1250,25 @@ async function speakFromSentence(index) {
   const isAutoMatch = !state.selectedVoiceURI;
   const isFreeAi = state.selectedVoiceURI.startsWith('ai-free:');
   if (isAutoMatch || isFreeAi) {
-    const pickVoice = (t) =>
-      isFreeAi
-        ? state.selectedVoiceURI.replace('ai-free:', '')
-        : /[\u4e00-\u9fa5]/.test(t)
-          ? 'zh-CN-XiaoxiaoNeural'
-          : 'en-US-AriaNeural';
+    const pickVoice = (t) => {
+      if (isFreeAi) return state.selectedVoiceURI.replace('ai-free:', '');
+      const hasZh = /[\u4e00-\u9fa5]/.test(t);
+      const hasEn = /[a-zA-Z]/.test(t);
+      return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
+    };
 
     // 提前预取后 3 句，避免短句/问句后出现等待卡顿
     for (let offset = 1; offset <= 3; offset++) {
       if (index + offset < state.sentences.length) {
         const nextText = state.sentences[index + offset];
-        fetchFreeAiTTSUrl(nextText, pickVoice(nextText)).catch(() => {});
+        fetchFreeAiTTSBuffer(nextText, pickVoice(nextText)).catch(() => {});
       }
     }
 
     try {
-      const audioUrl = await fetchFreeAiTTSUrl(text, pickVoice(text));
+      const buf = await fetchFreeAiTTSBuffer(text, pickVoice(text));
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-      await playAudioBlobUrl(audioUrl, currentSession, index);
+      await playAudioBuffer(buf, currentSession, index);
       return;
     } catch (err) {
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
@@ -1217,12 +1281,12 @@ async function speakFromSentence(index) {
         }
         return;
       }
-      if (document.hidden) {
+      if (isFreeAi || document.hidden) {
         stopPlayback();
-        showToast('后台网络波动，已暂停朗读');
+        showToast('语音合成网络波动，已暂停以保持音色一致');
         return;
       }
-      // 前台离线或代理不可用时自动降级到本地语音
+      // 仅「自动匹配」模式在前台完全离线时降级到本地语音
     }
   }
 
@@ -1662,7 +1726,8 @@ function wireEvents() {
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && state.isPlaying) {
       const book = getActiveBook();
-      if (book?.type === 'tts' && state.ttsAudioEl.paused) {
+      if (book?.type === 'tts' && !state.activeBufferSource && state.ttsAudioEl.paused) {
+        ensureAudioContext();
         startKeepAliveAudio();
         speakFromSentence(book.progress.sentenceIndex || 0);
       } else if (book?.type === 'audio' && state.audioEl.paused) {
@@ -2202,7 +2267,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=12').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=13').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
