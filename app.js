@@ -1204,18 +1204,19 @@ function togglePlayPause() {
   }
 }
 
-async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
+async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 18000) {
   if (state.ttsPrefetchCache.has(cacheKey)) {
     return state.ttsPrefetchCache.get(cacheKey);
   }
   if (state.ttsInFlight.has(cacheKey)) {
     return state.ttsInFlight.get(cacheKey);
   }
+  const maxAttempts = timeoutMs >= 45000 ? 2 : 3;
   const promise = (async () => {
     let lastErr;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 18000);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
         const resp = await fetch(endpoint, {
           method: 'POST',
@@ -1247,7 +1248,7 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
       } catch (err) {
         clearTimeout(timer);
         lastErr = err;
-        if (err?.code === 'MISSING_FISH_KEY' || err?.code === 'MISSING_GEMINI_KEY' || attempt === 2) break;
+        if (err?.code === 'MISSING_FISH_KEY' || err?.code === 'MISSING_GEMINI_KEY' || attempt === maxAttempts - 1) break;
         await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
       }
     }
@@ -1260,6 +1261,17 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
   } finally {
     state.ttsInFlight.delete(cacheKey);
   }
+}
+
+function getFreeAiTTSCacheKey(text, voiceId) {
+  const isFish = voiceId.startsWith('fish:');
+  const isGemini = voiceId.startsWith('gemini:');
+  const keyTag = isFish
+    ? (state.fishApiKey ? 'fkey' : 'fnokey')
+    : isGemini
+      ? (state.geminiApiKey ? 'gkey' : 'gnokey')
+      : 'edge';
+  return `free|${keyTag}|${voiceId}|${state.speed}|${text}`;
 }
 
 function fetchFreeAiTTSBuffer(text, voiceId) {
@@ -1277,18 +1289,15 @@ function fetchFreeAiTTSBuffer(text, voiceId) {
   if (isGemini && state.geminiApiKey) {
     headers['X-Gemini-Api-Key'] = state.geminiApiKey;
   }
-  const keyTag = isFish
-    ? (state.fishApiKey ? 'fkey' : 'fnokey')
-    : isGemini
-      ? (state.geminiApiKey ? 'gkey' : 'gnokey')
-      : 'edge';
   const endpoint = isGemini ? GEMINI_TTS_ENDPOINT : isFish ? FISH_TTS_ENDPOINT : FREE_AI_TTS_ENDPOINT;
-  const cacheKey = `free|${keyTag}|${voiceId}|${state.speed}|${text}`;
+  const cacheKey = getFreeAiTTSCacheKey(text, voiceId);
+  const timeoutMs = isFish ? 60000 : 20000;
   return fetchTTSBuffer(
     endpoint,
     headers,
     { input: text, voice: voiceId, speed: state.speed },
-    cacheKey
+    cacheKey,
+    timeoutMs
   );
 }
 
@@ -1384,7 +1393,11 @@ async function speakFromSentence(index) {
     }
 
     try {
-      const buf = await fetchFreeAiTTSBuffer(text, pickVoice(text));
+      const currentVoiceId = pickVoice(text);
+      if (currentVoiceId.startsWith('fish:') && !state.ttsPrefetchCache.has(getFreeAiTTSCacheKey(text, currentVoiceId))) {
+        showToast('Fish 免费通道合成中，首句约需 15–40 秒...');
+      }
+      const buf = await fetchFreeAiTTSBuffer(text, currentVoiceId);
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
       await playAudioBuffer(buf, currentSession, index);
       return;
@@ -2393,7 +2406,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=16').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=17').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
