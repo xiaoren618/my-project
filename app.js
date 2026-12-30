@@ -275,7 +275,7 @@ function formatSeconds(sec) {
    ========================================================================== */
 
 const FREE_AI_TTS_ENDPOINT = 'https://moyun-tts-proxy-1071353872454.asia-south1.run.app/v1/audio/speech';
-const CF_TTS_ENDPOINT = '';
+const CF_TTS_ENDPOINT = 'https://moyun-tts-cf-proxy.sy169856982.workers.dev/v1/audio/speech';
 const FISH_TTS_ENDPOINT = CF_TTS_ENDPOINT || FREE_AI_TTS_ENDPOINT;
 const GEMINI_TTS_ENDPOINT = CF_TTS_ENDPOINT;
 
@@ -2393,7 +2393,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=15').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=16').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
