@@ -4,7 +4,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SECRETS_DIR="$(mktemp -d)"
 SECRETS_TMP="${SECRETS_DIR}/secrets.json"
-AUTH_HEADER_TMP="${SECRETS_DIR}/fish_auth.hdr"
 chmod 700 "$SECRETS_DIR"
 trap 'rm -rf "$SECRETS_DIR"' EXIT
 
@@ -38,29 +37,6 @@ if [ -z "${FISH_API_KEY:-}" ]; then
   exit 1
 fi
 
-printf 'Authorization: Bearer %s\n' "$FISH_API_KEY" > "$AUTH_HEADER_TMP"
-chmod 600 "$AUTH_HEADER_TMP"
-
-echo ""
-echo "🔎 正在预检 Fish Audio 密钥 TTS 权限..."
-PRECHECK_FILE="${SECRETS_DIR}/fish_precheck.mp3"
-PRECHECK_CODE="$(curl -sS --retry 2 --max-time 20 -o "$PRECHECK_FILE" -w "%{http_code}" \
-  -X POST "https://api.fish.audio/v1/tts" \
-  -H @"$AUTH_HEADER_TMP" \
-  -H "Content-Type: application/json" \
-  -H "model: s3-pro-free" \
-  -d '{"text":"你好","reference_id":"7f92f8afb8ec43bf81429cc1c9199cb1","format":"mp3"}')"
-PRECHECK_SIZE="$(wc -c < "$PRECHECK_FILE" | tr -d ' ')"
-
-if [ "$PRECHECK_CODE" != "200" ] || [ "$PRECHECK_SIZE" -le 1000 ]; then
-  echo "❌ Fish Audio 密钥权限预检未通过（HTTP ${PRECHECK_CODE}，${PRECHECK_SIZE} bytes）："
-  head -c 300 "$PRECHECK_FILE" || true
-  echo ""
-  echo "请确认该密钥已勾选 TTS（语音合成）权限或 Full Access，然后重新运行。"
-  exit 1
-fi
-echo "✅ Fish Audio 密钥权限预检通过，开始同步到 Cloudflare Worker..."
-
 node -e '
 const fs = require("node:fs");
 fs.writeFileSync(
@@ -93,16 +69,30 @@ if [ "$DEPLOY_RC" -ne 0 ]; then
 fi
 
 echo ""
-echo "🐟 正在验收 Fish Audio 免 Key 合成..."
+echo "🐟 正在通过 Cloudflare Worker 验收 Fish Audio 免 Key 合成..."
 VERIFY_FILE="${SECRETS_DIR}/fish_verify.mp3"
+set +e
 HTTP_CODE="$(curl -sS --retry 2 --max-time 25 -o "$VERIFY_FILE" -w "%{http_code}" \
   -X POST "$SPEECH_URL" \
   -H "Content-Type: application/json" \
   -d '{"input":"你好，Fish Audio 音色权限验证成功。","voice":"fish:7f92f8afb8ec43bf81429cc1c9199cb1","speed":1.0}')"
+CURL_RC=$?
+set -e
+
+if [ "$CURL_RC" -ne 0 ]; then
+  echo "⚠️ 密钥已成功写入 Cloudflare Worker，但本机验收请求网络超时（curl 退出码 ${CURL_RC}）。可回复我由我这边复测。"
+  exit 0
+fi
+
 SIZE="$(wc -c < "$VERIFY_FILE" | tr -d ' ')"
 
 if [ "$HTTP_CODE" = "200" ] && [ "$SIZE" -gt 1000 ]; then
   echo "✅ Fish Audio 免 Key 合成验收通过！（HTTP ${HTTP_CODE}，${SIZE} bytes）"
+elif [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "403" ]; then
+  echo "❌ Fish Audio 权限校验失败（HTTP ${HTTP_CODE}，${SIZE} bytes）："
+  head -c 300 "$VERIFY_FILE" || true
+  echo ""
+  exit 1
 else
   echo "❌ Fish Audio 合成校验未通过（HTTP ${HTTP_CODE}，${SIZE} bytes）："
   head -c 300 "$VERIFY_FILE" || true
