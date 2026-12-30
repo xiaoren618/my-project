@@ -48,7 +48,6 @@ echo "🚀 正在部署 ${SERVICE} 到 Cloud Run（${PROJECT_ID} / ${REGION}）.
   --allow-unauthenticated \
   --max-instances=1 \
   --no-cpu-boost \
-  --no-build \
   "${ENV_ARGS[@]}"
 
 echo ""
