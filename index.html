@@ -194,6 +194,9 @@
               <select id="voice-select" class="voice-select" aria-label="选择朗读音色" title="选择朗读音色">
                 <option value="">系统默认音色</option>
               </select>
+              <button class="icon-ctrl-btn fish-key-btn" id="btn-fish-key" type="button" title="设置 Fish Audio API Key" aria-label="设置 Fish Audio API Key" hidden>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+              </button>
             </div>
           </div>
         </section>
@@ -330,6 +333,25 @@
             <button class="speed-preset-btn" data-speed="2" type="button">2.0x</button>
             <button class="speed-preset-btn" data-speed="2.5" type="button">2.5x</button>
             <button class="speed-preset-btn" data-speed="3" type="button">3.0x</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Fish Audio Key Modal -->
+    <div class="modal-overlay" id="fish-key-modal" hidden role="dialog" aria-modal="true" aria-labelledby="fish-key-modal-title">
+      <div class="modal-card modal-sm">
+        <div class="modal-header">
+          <h2 id="fish-key-modal-title">Fish Audio 音色密钥</h2>
+          <button class="icon-btn" id="btn-close-fish-key" aria-label="关闭">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <input type="password" id="fish-key-input" class="input-field" placeholder="输入 Fish Audio API Key（在 fish.audio 免费获取）" autocomplete="off" />
+          <div class="modal-actions" style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end;">
+            <button class="ghost-btn" id="btn-clear-fish-key" type="button">清除</button>
+            <button class="primary-btn" id="btn-save-fish-key" type="button">保存并使用</button>
           </div>
         </div>
       </div>

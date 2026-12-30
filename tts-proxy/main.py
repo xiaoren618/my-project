@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import os
 import re
@@ -49,7 +50,7 @@ ALLOWED_VOICES = {
 CORS_HEADERS = {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fish-Api-Key",
     "Access-Control-Expose-Headers": "X-Book-Title, X-Book-Author, X-Book-Ext",
 }
 
@@ -136,7 +137,73 @@ async def handle_health(request):
     return web.json_response({"ok": True, "service": "moyun-tts-proxy"}, headers=CORS_HEADERS)
 
 
+EN_MALE_VOICES = {
+    "en-US-GuyNeural",
+    "en-US-AndrewNeural",
+    "en-US-BrianNeural",
+    "en-US-ChristopherNeural",
+    "en-US-EricNeural",
+    "en-GB-RyanNeural",
+}
+
+
+async def _collect_edge_audio(text: str, voice: str, rate_str: str, pitch: str) -> bytes:
+    communicate = edge_tts.Communicate(text, voice, rate=rate_str, pitch=pitch)
+    audio_chunks = bytearray()
+    async for chunk in communicate.stream():
+        if chunk["type"] == "audio":
+            audio_chunks.extend(chunk["data"])
+    return bytes(audio_chunks)
+
+
+async def synthesize_edge_tts(text: str, voice: str, rate_str: str, pitch: str) -> bytes:
+    last_exc = None
+    for attempt in range(2):
+        try:
+            data = await asyncio.wait_for(
+                _collect_edge_audio(text, voice, rate_str, pitch),
+                timeout=15,
+            )
+            if data:
+                return data
+        except Exception as exc:
+            last_exc = exc
+        await asyncio.sleep(0.25 * (attempt + 1))
+    if last_exc:
+        raise last_exc
+    return b""
+
+
+async def synthesize_fish_tts(text: str, reference_id: str, speed: float, api_key: str) -> tuple[bytes, int, str]:
+    try:
+        spd = max(0.5, min(2.0, float(speed)))
+    except (TypeError, ValueError):
+        spd = 1.0
+
+    model = os.environ.get("FISH_MODEL", "s3-pro-free")
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "model": model,
+    }
+    payload = {
+        "text": text,
+        "reference_id": reference_id,
+        "format": "mp3",
+        "prosody": {"speed": spd},
+    }
+    timeout = aiohttp.ClientTimeout(total=25)
+    async with aiohttp.ClientSession() as session:
+        async with session.post("https://api.fish.audio/v1/tts", json=payload, headers=headers, timeout=timeout) as resp:
+            if resp.status != 200:
+                err_text = await resp.text()
+                return b"", resp.status, err_text[:300]
+            data = await resp.read()
+            return data, 200, ""
+
+
 async def handle_speech(request):
+    data = {}
     if request.method == "POST":
         try:
             data = await request.json()
@@ -155,6 +222,39 @@ async def handle_speech(request):
     if len(text) > 2000:
         text = text[:2000]
 
+    # Fish Audio synthesis path
+    if voice.startswith("fish:"):
+        ref_id = voice[5:].strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", ref_id):
+            return web.json_response({"error": "Invalid Fish Audio reference_id"}, status=400, headers=CORS_HEADERS)
+        fish_key = (
+            request.headers.get("X-Fish-Api-Key")
+            or data.get("fish_api_key")
+            or os.environ.get("FISH_API_KEY")
+            or ""
+        ).strip()
+        if not fish_key:
+            return web.json_response(
+                {"error": "missing_fish_key", "message": "使用 Fish Audio 音色需要配置 API Key"},
+                status=401,
+                headers=CORS_HEADERS,
+            )
+        audio_bytes, status, err_msg = await synthesize_fish_tts(text, ref_id, speed, fish_key)
+        if status != 200 or not audio_bytes:
+            return web.json_response(
+                {"error": f"Fish Audio 合成失败 (HTTP {status})", "detail": err_msg},
+                status=502 if status >= 500 else status,
+                headers=CORS_HEADERS,
+            )
+        return web.Response(
+            body=audio_bytes,
+            headers={
+                **CORS_HEADERS,
+                "Content-Type": "audio/mpeg",
+                "Cache-Control": "public, max-age=86400",
+            },
+        )
+
     pitch = "+0Hz"
     rate_offset = 1.0
     if voice in VOICE_PRESETS:
@@ -162,15 +262,23 @@ async def handle_speech(request):
     elif voice not in ALLOWED_VOICES:
         voice = "zh-CN-XiaoxiaoNeural"
 
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", text))
+    if has_cjk and voice.startswith("en-") and "Multilingual" not in voice:
+        voice = "en-US-AndrewMultilingualNeural" if voice in EN_MALE_VOICES else "en-US-AvaMultilingualNeural"
+
     rate_str = speed_to_rate_str(speed, rate_offset)
-    communicate = edge_tts.Communicate(text, voice, rate=rate_str, pitch=pitch)
+    audio_bytes = b""
+    try:
+        audio_bytes = await synthesize_edge_tts(text, voice, rate_str, pitch)
+    except Exception:
+        fallback_voice = "zh-CN-XiaoxiaoNeural" if has_cjk else "en-US-AvaMultilingualNeural"
+        if voice != fallback_voice:
+            try:
+                audio_bytes = await synthesize_edge_tts(text, fallback_voice, rate_str, "+0Hz")
+            except Exception:
+                audio_bytes = b""
 
-    audio_chunks = bytearray()
-    async for chunk in communicate.stream():
-        if chunk["type"] == "audio":
-            audio_chunks.extend(chunk["data"])
-
-    if not audio_chunks:
+    if not audio_bytes:
         return web.json_response({"error": "Synthesis returned empty audio"}, status=502, headers=CORS_HEADERS)
 
     headers = {
@@ -178,7 +286,7 @@ async def handle_speech(request):
         "Content-Type": "audio/mpeg",
         "Cache-Control": "public, max-age=86400",
     }
-    return web.Response(body=bytes(audio_chunks), headers=headers)
+    return web.Response(body=audio_bytes, headers=headers)
 
 
 async def zlib_fetch_json(session, method, url, data=None, cookies=None):

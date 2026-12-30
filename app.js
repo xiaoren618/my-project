@@ -319,6 +319,17 @@ const FREE_AI_VOICES = [
   { id: 'ai-free:en-GB-SoniaNeural', voice: 'en-GB-SoniaNeural', lang: 'en', label: 'Sonia · 英式女声' }
 ];
 
+const FISH_AUDIO_VOICES = [
+  { id: 'ai-free:fish:7f92f8afb8ec43bf81429cc1c9199cb1', voice: 'fish:7f92f8afb8ec43bf81429cc1c9199cb1', lang: 'zh', label: 'Fish · AD学姐（御姐舒缓女声）' },
+  { id: 'ai-free:fish:59cb5986671546eaa6ca8ae6f29f6d22', voice: 'fish:59cb5986671546eaa6ca8ae6f29f6d22', lang: 'zh', label: 'Fish · 央视配音（沉稳纪录片）' },
+  { id: 'ai-free:fish:dd43b30d04d9446a94ebe41f301229b5', voice: 'fish:dd43b30d04d9446a94ebe41f301229b5', lang: 'zh', label: 'Fish · 大气宣传片（浑厚男声）' },
+  { id: 'ai-free:fish:fbe02f8306fc4d3d915e9871722a39d5', voice: 'fish:fbe02f8306fc4d3d915e9871722a39d5', lang: 'zh', label: 'Fish · 嘉岚 3.0（自然对话女声）' },
+  { id: 'ai-free:fish:4f201abba2574feeae11e5ebf737859e', voice: 'fish:4f201abba2574feeae11e5ebf737859e', lang: 'zh', label: 'Fish · 王琨（专业解说男声）' },
+  { id: 'ai-free:fish:54a5170264694bfc8e9ad98df7bd89c3', voice: 'fish:54a5170264694bfc8e9ad98df7bd89c3', lang: 'zh', label: 'Fish · 丁真（青年温和男声）' },
+  { id: 'ai-free:fish:933563129e564b19a115bedd57b7406a', voice: 'fish:933563129e564b19a115bedd57b7406a', lang: 'en', label: 'Fish · Sarah（自然英文女声）' },
+  { id: 'ai-free:fish:8ec9973300874562962bbcb300f82213', voice: 'fish:8ec9973300874562962bbcb300f82213', lang: 'en', label: 'Fish · Guyzo（磁性英文男声）' }
+];
+
 const AI_LOCAL_PRESETS = [
   { id: 'ai-preset:zh-xiaoqing', label: 'AI 晓晴 · 知性女声（自然听书）', lang: 'zh', pitch: 1.03, rateScale: 0.96 },
   { id: 'ai-preset:zh-zimo', label: 'AI 子墨 · 温润男声（夜读旁白）', lang: 'zh', pitch: 0.92, rateScale: 0.94 },
@@ -337,6 +348,7 @@ const state = {
   sentences: [],
   voices: [],
   selectedVoiceURI: '',
+  fishApiKey: '',
   speed: 1.0,
   volume: 1.0,
   isMuted: false,
@@ -348,10 +360,20 @@ const state = {
   sleepIntervalId: null,
   audioEl: new Audio(),
   ttsAudioEl: new Audio(),
+  keepAliveAudioEl: new Audio(),
+  keepAliveUrl: null,
   ttsPrefetchCache: new Map(),
   ttsInFlight: new Map(),
   currentObjectUrl: null
 };
+
+[state.audioEl, state.ttsAudioEl, state.keepAliveAudioEl].forEach((el) => {
+  el.playsInline = true;
+  el.setAttribute('playsinline', '');
+  el.preload = 'auto';
+});
+state.keepAliveAudioEl.loop = true;
+state.keepAliveAudioEl.volume = 0.01;
 
 const SPEED_STEPS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 
@@ -402,6 +424,9 @@ const dom = {
   btnReaderNextCh: document.getElementById('btn-reader-next-ch'),
   readerChapterIndicator: document.getElementById('reader-chapter-indicator'),
   voiceSelect: document.getElementById('voice-select'),
+  btnFishKey: document.getElementById('btn-fish-key'),
+  fishKeyModal: document.getElementById('fish-key-modal'),
+  fishKeyInput: document.getElementById('fish-key-input'),
   sidebarLeft: document.getElementById('sidebar-left'),
   sidebarRight: document.getElementById('sidebar-right'),
   backdrop: document.getElementById('backdrop'),
@@ -428,6 +453,7 @@ function loadSettings() {
     if (saved.speed) state.speed = saved.speed;
     if (saved.fontSize) state.fontSize = saved.fontSize;
     if (saved.selectedVoiceURI) state.selectedVoiceURI = saved.selectedVoiceURI;
+    if (saved.fishApiKey) state.fishApiKey = saved.fishApiKey;
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
     if (typeof saved.volume === 'number') state.volume = saved.volume;
@@ -446,6 +472,7 @@ function saveSettings() {
       volume: state.volume,
       fontSize: state.fontSize,
       selectedVoiceURI: state.selectedVoiceURI,
+      fishApiKey: state.fishApiKey,
       activeBookId: state.activeBookId,
       listenSeconds: state.listenSeconds
     })
@@ -563,6 +590,19 @@ function populateVoices() {
   });
   dom.voiceSelect.appendChild(zhAiGroup);
   dom.voiceSelect.appendChild(enAiGroup);
+
+  // 0.5 Fish Audio 真人音色
+  const fishGroup = document.createElement('optgroup');
+  fishGroup.label = '🐟 Fish Audio 真人音色';
+  FISH_AUDIO_VOICES.forEach((fv) => {
+    const opt = document.createElement('option');
+    opt.value = fv.id;
+    opt.textContent = fv.label;
+    if (fv.id === state.selectedVoiceURI) opt.selected = true;
+    fishGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(fishGroup);
+  updateFishKeyBtn();
 
   // 1. 本地 AI 风格调校音色（离线可用）
   const aiPresetGroup = document.createElement('optgroup');
@@ -935,16 +975,71 @@ function setPlayingUI(playing) {
   }
 }
 
+function updateFishKeyBtn() {
+  if (!dom.btnFishKey) return;
+  dom.btnFishKey.hidden = !state.selectedVoiceURI.startsWith('ai-free:fish:');
+}
+
+function createSilentKeepAliveUrl() {
+  if (state.keepAliveUrl) return state.keepAliveUrl;
+  const sampleRate = 8000;
+  const numSamples = sampleRate; // 1 second silent 8-bit PCM WAV
+  const buffer = new ArrayBuffer(44 + numSamples);
+  const view = new DataView(buffer);
+  const writeStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples, true);
+  new Uint8Array(buffer, 44).fill(128); // 0x80 = silence in unsigned 8-bit PCM
+  state.keepAliveUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
+  return state.keepAliveUrl;
+}
+
+function startKeepAliveAudio() {
+  try {
+    const url = createSilentKeepAliveUrl();
+    if (state.keepAliveAudioEl.src !== url) {
+      state.keepAliveAudioEl.src = url;
+    }
+    state.keepAliveAudioEl.play().catch(() => {});
+  } catch (_) {
+    // Ignore keep-alive setup errors
+  }
+}
+
+function stopKeepAliveAudio() {
+  try {
+    if (!state.keepAliveAudioEl.paused) {
+      state.keepAliveAudioEl.pause();
+    }
+  } catch (_) {
+    // Ignore
+  }
+}
+
 function startPlayback() {
   const book = getActiveBook();
   if (!book) return;
 
   if (book.type === 'tts') {
-    const isCloud = state.selectedVoiceURI.startsWith('ai-free:');
+    const isCloud = state.selectedVoiceURI.startsWith('ai-free:') || !state.selectedVoiceURI;
     if (!isCloud && !('speechSynthesis' in window)) {
       showToast('当前浏览器不支持系统语音朗读');
       return;
     }
+    startKeepAliveAudio();
     setPlayingUI(true);
     speakFromSentence(book.progress.sentenceIndex || 0);
   } else {
@@ -960,6 +1055,7 @@ function startPlayback() {
 
 function stopPlayback() {
   state.ttsSessionId += 1;
+  stopKeepAliveAudio();
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
@@ -988,23 +1084,43 @@ async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
     return state.ttsInFlight.get(cacheKey);
   }
   const promise = (async () => {
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body)
-    });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 18000);
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        if (resp.status === 401) {
+          const err = new Error('MISSING_FISH_KEY');
+          err.code = 'MISSING_FISH_KEY';
+          throw err;
+        }
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        if (state.ttsPrefetchCache.size > 24) {
+          const firstKey = state.ttsPrefetchCache.keys().next().value;
+          URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
+          state.ttsPrefetchCache.delete(firstKey);
+        }
+        state.ttsPrefetchCache.set(cacheKey, url);
+        return url;
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr = err;
+        if (err?.code === 'MISSING_FISH_KEY' || attempt === 2) break;
+        await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
+      }
     }
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    if (state.ttsPrefetchCache.size > 24) {
-      const firstKey = state.ttsPrefetchCache.keys().next().value;
-      URL.revokeObjectURL(state.ttsPrefetchCache.get(firstKey));
-      state.ttsPrefetchCache.delete(firstKey);
-    }
-    state.ttsPrefetchCache.set(cacheKey, url);
-    return url;
+    throw lastErr;
   })();
 
   state.ttsInFlight.set(cacheKey, promise);
@@ -1016,10 +1132,15 @@ async function fetchTTSUrl(endpoint, headers, body, cacheKey) {
 }
 
 function fetchFreeAiTTSUrl(text, voiceId) {
-  const cacheKey = `free|${voiceId}|${state.speed}|${text}`;
+  const headers = { 'Content-Type': 'application/json' };
+  if (voiceId.startsWith('fish:') && state.fishApiKey) {
+    headers['X-Fish-Api-Key'] = state.fishApiKey;
+  }
+  const keyTag = voiceId.startsWith('fish:') ? (state.fishApiKey ? 'key' : 'nokey') : 'edge';
+  const cacheKey = `free|${keyTag}|${voiceId}|${state.speed}|${text}`;
   return fetchTTSUrl(
     FREE_AI_TTS_ENDPOINT,
-    { 'Content-Type': 'application/json' },
+    headers,
     { input: text, voice: voiceId, speed: state.speed },
     cacheKey
   );
@@ -1035,6 +1156,9 @@ async function playAudioBlobUrl(audioUrl, currentSession, index) {
     if (currentSession !== state.ttsSessionId) return;
     setPlayingUI(false);
   };
+  if ('mediaSession' in navigator) {
+    navigator.mediaSession.playbackState = 'playing';
+  }
   await state.ttsAudioEl.play();
 }
 
@@ -1082,9 +1206,23 @@ async function speakFromSentence(index) {
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
       await playAudioBlobUrl(audioUrl, currentSession, index);
       return;
-    } catch (_) {
+    } catch (err) {
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-      // 离线或代理不可用时自动降级到本地语音
+      if (err?.code === 'MISSING_FISH_KEY') {
+        stopPlayback();
+        showToast('请先填写 Fish Audio API Key');
+        if (dom.fishKeyModal) {
+          dom.fishKeyInput.value = state.fishApiKey || '';
+          dom.fishKeyModal.hidden = false;
+        }
+        return;
+      }
+      if (document.hidden) {
+        stopPlayback();
+        showToast('后台网络波动，已暂停朗读');
+        return;
+      }
+      // 前台离线或代理不可用时自动降级到本地语音
     }
   }
 
@@ -1193,7 +1331,11 @@ function updateMediaSession(book, chapter) {
   navigator.mediaSession.metadata = new MediaMetadata({
     title: chapter.title,
     artist: book.author || '未知作者',
-    album: book.title
+    album: book.title,
+    artwork: [
+      { src: './icon-192.png', sizes: '192x192', type: 'image/png' },
+      { src: './icon-512.png', sizes: '512x512', type: 'image/png' }
+    ]
   });
 
   navigator.mediaSession.setActionHandler('play', () => startPlayback());
@@ -1482,9 +1624,50 @@ function wireEvents() {
     const val = e.target.value;
     state.selectedVoiceURI = val;
     saveSettings();
+    updateFishKeyBtn();
     const book = getActiveBook();
     if (book?.type === 'tts' && state.isPlaying) {
       speakFromSentence(book.progress.sentenceIndex || 0);
+    }
+  });
+
+  // Fish Audio Key modal
+  if (dom.btnFishKey && dom.fishKeyModal) {
+    dom.btnFishKey.addEventListener('click', () => {
+      dom.fishKeyInput.value = state.fishApiKey || '';
+      dom.fishKeyModal.hidden = false;
+    });
+    document.getElementById('btn-close-fish-key')?.addEventListener('click', () => {
+      dom.fishKeyModal.hidden = true;
+    });
+    dom.fishKeyModal.addEventListener('click', (e) => {
+      if (e.target === dom.fishKeyModal) dom.fishKeyModal.hidden = true;
+    });
+    document.getElementById('btn-clear-fish-key')?.addEventListener('click', () => {
+      state.fishApiKey = '';
+      dom.fishKeyInput.value = '';
+      saveSettings();
+      dom.fishKeyModal.hidden = true;
+      showToast('已清除 Fish Audio Key');
+    });
+    document.getElementById('btn-save-fish-key')?.addEventListener('click', () => {
+      state.fishApiKey = dom.fishKeyInput.value.trim();
+      saveSettings();
+      dom.fishKeyModal.hidden = true;
+      showToast(state.fishApiKey ? '已保存 Fish Audio Key' : '已清除 Fish Audio Key');
+    });
+  }
+
+  // 切回前台时若仍在播放状态但音频被系统暂停，自动恢复
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.isPlaying) {
+      const book = getActiveBook();
+      if (book?.type === 'tts' && state.ttsAudioEl.paused) {
+        startKeepAliveAudio();
+        speakFromSentence(book.progress.sentenceIndex || 0);
+      } else if (book?.type === 'audio' && state.audioEl.paused) {
+        state.audioEl.play().catch(() => {});
+      }
     }
   });
 
@@ -2019,7 +2202,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=11').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=12').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
