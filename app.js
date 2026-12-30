@@ -275,7 +275,9 @@ function formatSeconds(sec) {
    ========================================================================== */
 
 const FREE_AI_TTS_ENDPOINT = 'https://moyun-tts-proxy-1071353872454.asia-south1.run.app/v1/audio/speech';
-const FISH_TTS_ENDPOINT = FREE_AI_TTS_ENDPOINT;
+const CF_TTS_ENDPOINT = '';
+const FISH_TTS_ENDPOINT = CF_TTS_ENDPOINT || FREE_AI_TTS_ENDPOINT;
+const GEMINI_TTS_ENDPOINT = CF_TTS_ENDPOINT;
 
 const EN_MALE_VOICES = new Set([
   'en-US-GuyNeural',
@@ -340,6 +342,17 @@ const FISH_AUDIO_VOICES = [
   { id: 'ai-free:fish:8ec9973300874562962bbcb300f82213', voice: 'fish:8ec9973300874562962bbcb300f82213', lang: 'en', label: 'Fish · Guyzo（磁性英文男声）' }
 ];
 
+const GEMINI_AUDIO_VOICES = [
+  { id: 'ai-free:gemini:Kore', voice: 'gemini:Kore', lang: 'zh', label: 'Gemini · Kore（知性坚定女声）' },
+  { id: 'ai-free:gemini:Aoede', voice: 'gemini:Aoede', lang: 'zh', label: 'Gemini · Aoede（清新轻快女声）' },
+  { id: 'ai-free:gemini:Leda', voice: 'gemini:Leda', lang: 'zh', label: 'Gemini · Leda（青春活力女声）' },
+  { id: 'ai-free:gemini:Zephyr', voice: 'gemini:Zephyr', lang: 'zh', label: 'Gemini · Zephyr（明朗阳光女声）' },
+  { id: 'ai-free:gemini:Puck', voice: 'gemini:Puck', lang: 'zh', label: 'Gemini · Puck（灵动青年男声）' },
+  { id: 'ai-free:gemini:Charon', voice: 'gemini:Charon', lang: 'zh', label: 'Gemini · Charon（沉稳知性男声）' },
+  { id: 'ai-free:gemini:Fenrir', voice: 'gemini:Fenrir', lang: 'zh', label: 'Gemini · Fenrir（磁性深沉男声）' },
+  { id: 'ai-free:gemini:Orus', voice: 'gemini:Orus', lang: 'zh', label: 'Gemini · Orus（稳重播音男声）' }
+];
+
 const AI_LOCAL_PRESETS = [
   { id: 'ai-preset:zh-xiaoqing', label: 'AI 晓晴 · 知性女声（自然听书）', lang: 'zh', pitch: 1.03, rateScale: 0.96 },
   { id: 'ai-preset:zh-zimo', label: 'AI 子墨 · 温润男声（夜读旁白）', lang: 'zh', pitch: 0.92, rateScale: 0.94 },
@@ -359,6 +372,7 @@ const state = {
   voices: [],
   selectedVoiceURI: '',
   fishApiKey: '',
+  geminiApiKey: '',
   speed: 1.0,
   volume: 1.0,
   isMuted: false,
@@ -469,6 +483,7 @@ function loadSettings() {
     if (saved.fontSize) state.fontSize = saved.fontSize;
     if (saved.selectedVoiceURI) state.selectedVoiceURI = saved.selectedVoiceURI;
     if (saved.fishApiKey) state.fishApiKey = saved.fishApiKey;
+    if (saved.geminiApiKey) state.geminiApiKey = saved.geminiApiKey;
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
     if (typeof saved.volume === 'number') state.volume = saved.volume;
@@ -488,6 +503,7 @@ function saveSettings() {
       fontSize: state.fontSize,
       selectedVoiceURI: state.selectedVoiceURI,
       fishApiKey: state.fishApiKey,
+      geminiApiKey: state.geminiApiKey,
       activeBookId: state.activeBookId,
       listenSeconds: state.listenSeconds
     })
@@ -620,6 +636,18 @@ function populateVoices() {
     fishGroup.appendChild(opt);
   });
   dom.voiceSelect.appendChild(fishGroup);
+
+  // 0.6 Gemini 3.8 原生 AI 音色
+  const geminiGroup = document.createElement('optgroup');
+  geminiGroup.label = '✨ Gemini 原生 AI 音色（中英双语）';
+  GEMINI_AUDIO_VOICES.forEach((gv) => {
+    const opt = document.createElement('option');
+    opt.value = gv.id;
+    opt.textContent = gv.label;
+    if (gv.id === state.selectedVoiceURI) opt.selected = true;
+    geminiGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(geminiGroup);
   updateFishKeyBtn();
 
   // 1. 本地 AI 风格调校音色（离线可用）
@@ -993,9 +1021,29 @@ function setPlayingUI(playing) {
   }
 }
 
+function isGeminiSelected() {
+  return state.selectedVoiceURI.startsWith('ai-free:gemini:');
+}
+
 function updateFishKeyBtn() {
   if (!dom.btnFishKey) return;
-  dom.btnFishKey.hidden = !state.selectedVoiceURI.startsWith('ai-free:fish:');
+  const show = state.selectedVoiceURI.startsWith('ai-free:fish:') || isGeminiSelected();
+  dom.btnFishKey.hidden = !show;
+  dom.btnFishKey.title = isGeminiSelected() ? '设置 Gemini API Key' : '设置 Fish Audio API Key';
+}
+
+function openVoiceKeyModal() {
+  if (!dom.fishKeyModal) return;
+  const isGemini = isGeminiSelected();
+  const titleEl = document.getElementById('fish-key-modal-title');
+  if (titleEl) {
+    titleEl.textContent = isGemini ? 'Gemini TTS 音色密钥' : 'Fish Audio 音色密钥';
+  }
+  dom.fishKeyInput.placeholder = isGemini
+    ? '输入 Gemini API Key（可在 aistudio.google.com 获取）'
+    : '输入 Fish Audio API Key（在 fish.audio 免费获取）';
+  dom.fishKeyInput.value = isGemini ? (state.geminiApiKey || '') : (state.fishApiKey || '');
+  dom.fishKeyModal.hidden = false;
 }
 
 function createSilentKeepAliveUrl() {
@@ -1177,8 +1225,13 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
         });
         clearTimeout(timer);
         if (resp.status === 401) {
-          const err = new Error('MISSING_FISH_KEY');
-          err.code = 'MISSING_FISH_KEY';
+          let code = 'MISSING_FISH_KEY';
+          try {
+            const payload = await resp.json();
+            if (payload?.error === 'missing_gemini_key') code = 'MISSING_GEMINI_KEY';
+          } catch (_) {}
+          const err = new Error(code);
+          err.code = code;
           throw err;
         }
         if (!resp.ok) {
@@ -1194,7 +1247,7 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
       } catch (err) {
         clearTimeout(timer);
         lastErr = err;
-        if (err?.code === 'MISSING_FISH_KEY' || attempt === 2) break;
+        if (err?.code === 'MISSING_FISH_KEY' || err?.code === 'MISSING_GEMINI_KEY' || attempt === 2) break;
         await new Promise((r) => setTimeout(r, 300 * (attempt + 1)));
       }
     }
@@ -1211,14 +1264,28 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
 
 function fetchFreeAiTTSBuffer(text, voiceId) {
   const isFish = voiceId.startsWith('fish:');
+  const isGemini = voiceId.startsWith('gemini:');
+  if (isGemini && !GEMINI_TTS_ENDPOINT) {
+    const err = new Error('CF_PROXY_UNDEPLOYED');
+    err.code = 'CF_PROXY_UNDEPLOYED';
+    return Promise.reject(err);
+  }
   const headers = { 'Content-Type': 'application/json' };
   if (isFish && state.fishApiKey) {
     headers['X-Fish-Api-Key'] = state.fishApiKey;
   }
-  const keyTag = isFish ? (state.fishApiKey ? 'key' : 'nokey') : 'edge';
+  if (isGemini && state.geminiApiKey) {
+    headers['X-Gemini-Api-Key'] = state.geminiApiKey;
+  }
+  const keyTag = isFish
+    ? (state.fishApiKey ? 'fkey' : 'fnokey')
+    : isGemini
+      ? (state.geminiApiKey ? 'gkey' : 'gnokey')
+      : 'edge';
+  const endpoint = isGemini ? GEMINI_TTS_ENDPOINT : isFish ? FISH_TTS_ENDPOINT : FREE_AI_TTS_ENDPOINT;
   const cacheKey = `free|${keyTag}|${voiceId}|${state.speed}|${text}`;
   return fetchTTSBuffer(
-    isFish ? FISH_TTS_ENDPOINT : FREE_AI_TTS_ENDPOINT,
+    endpoint,
     headers,
     { input: text, voice: voiceId, speed: state.speed },
     cacheKey
@@ -1323,13 +1390,15 @@ async function speakFromSentence(index) {
       return;
     } catch (err) {
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-      if (err?.code === 'MISSING_FISH_KEY') {
+      if (err?.code === 'CF_PROXY_UNDEPLOYED') {
         stopPlayback();
-        showToast('请先填写 Fish Audio API Key');
-        if (dom.fishKeyModal) {
-          dom.fishKeyInput.value = state.fishApiKey || '';
-          dom.fishKeyModal.hidden = false;
-        }
+        showToast('请先完成 Cloudflare Worker 代理部署后再使用 Gemini 音色');
+        return;
+      }
+      if (err?.code === 'MISSING_FISH_KEY' || err?.code === 'MISSING_GEMINI_KEY') {
+        stopPlayback();
+        showToast(err.code === 'MISSING_GEMINI_KEY' ? '请先填写 Gemini API Key' : '请先填写 Fish Audio API Key');
+        openVoiceKeyModal();
         return;
       }
       if (isFreeAi || document.hidden) {
@@ -1746,12 +1815,9 @@ function wireEvents() {
     }
   });
 
-  // Fish Audio Key modal
+  // Fish Audio / Gemini Key modal
   if (dom.btnFishKey && dom.fishKeyModal) {
-    dom.btnFishKey.addEventListener('click', () => {
-      dom.fishKeyInput.value = state.fishApiKey || '';
-      dom.fishKeyModal.hidden = false;
-    });
+    dom.btnFishKey.addEventListener('click', openVoiceKeyModal);
     document.getElementById('btn-close-fish-key')?.addEventListener('click', () => {
       dom.fishKeyModal.hidden = true;
     });
@@ -1759,17 +1825,26 @@ function wireEvents() {
       if (e.target === dom.fishKeyModal) dom.fishKeyModal.hidden = true;
     });
     document.getElementById('btn-clear-fish-key')?.addEventListener('click', () => {
-      state.fishApiKey = '';
+      const isGemini = isGeminiSelected();
+      if (isGemini) state.geminiApiKey = '';
+      else state.fishApiKey = '';
       dom.fishKeyInput.value = '';
       saveSettings();
       dom.fishKeyModal.hidden = true;
-      showToast('已清除 Fish Audio Key');
+      showToast(isGemini ? '已清除 Gemini API Key' : '已清除 Fish Audio Key');
     });
     document.getElementById('btn-save-fish-key')?.addEventListener('click', () => {
-      state.fishApiKey = dom.fishKeyInput.value.trim();
+      const isGemini = isGeminiSelected();
+      const val = dom.fishKeyInput.value.trim();
+      if (isGemini) state.geminiApiKey = val;
+      else state.fishApiKey = val;
       saveSettings();
       dom.fishKeyModal.hidden = true;
-      showToast(state.fishApiKey ? '已保存 Fish Audio Key' : '已清除 Fish Audio Key');
+      showToast(
+        isGemini
+          ? (val ? '已保存 Gemini API Key' : '已清除 Gemini API Key')
+          : (val ? '已保存 Fish Audio Key' : '已清除 Fish Audio Key')
+      );
     });
   }
 
@@ -2318,7 +2393,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=14').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=15').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

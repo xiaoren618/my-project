@@ -1,0 +1,22 @@
+import { bindings, defineConfig } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+
+export default defineConfig({
+	worker: {
+		name: "moyun-tts-cf-proxy",
+		compatibilityDate: "2026-12-17",
+		entrypoint,
+		observability: {
+			enabled: true,
+			logs: { enabled: true },
+			traces: { enabled: true, headSamplingRate: 0.05 },
+			issues: { enabled: true },
+		},
+		env: {
+			FISH_API_KEY: bindings.secret(),
+			GEMINI_API_KEY: bindings.secret(),
+			FISH_MODEL: bindings.text("s3-pro-free"),
+			GEMINI_TTS_MODEL: bindings.text("gemini-3.8-flash-lite-tts"),
+		},
+	},
+});
