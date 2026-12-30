@@ -393,6 +393,7 @@ const state = {
   activeBufferSource: null,
   ttsPrefetchCache: new Map(),
   ttsInFlight: new Map(),
+  geminiFallbackUntil: 0,
   currentObjectUrl: null
 };
 
@@ -607,10 +608,22 @@ function populateVoices() {
 
   const defaultOpt = document.createElement('option');
   defaultOpt.value = '';
-  defaultOpt.textContent = '自动匹配 · 免费真人 AI（晓晓 / Aria）';
+  defaultOpt.textContent = '自动匹配 · 优先 Gemini 3.8（Kore）';
   dom.voiceSelect.appendChild(defaultOpt);
 
-  // 0. 免费真人 AI 音色（免 API Key，云端直连）
+  // 0. Gemini 3.8 原生 AI 音色（优先推荐，中英双语免 Key）
+  const geminiGroup = document.createElement('optgroup');
+  geminiGroup.label = '✨ Gemini 3.8 原生 AI 音色（推荐 · 中英双语）';
+  GEMINI_AUDIO_VOICES.forEach((gv) => {
+    const opt = document.createElement('option');
+    opt.value = gv.id;
+    opt.textContent = gv.label;
+    if (gv.id === state.selectedVoiceURI) opt.selected = true;
+    geminiGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(geminiGroup);
+
+  // 0.5 免费真人 AI 音色（免 API Key，云端直连）
   const zhAiGroup = document.createElement('optgroup');
   zhAiGroup.label = '🎙️ 中文真人 AI 音色（免 Key 即用）';
   const enAiGroup = document.createElement('optgroup');
@@ -625,7 +638,7 @@ function populateVoices() {
   dom.voiceSelect.appendChild(zhAiGroup);
   dom.voiceSelect.appendChild(enAiGroup);
 
-  // 0.5 Fish Audio 真人音色
+  // 0.6 Fish Audio 真人音色
   const fishGroup = document.createElement('optgroup');
   fishGroup.label = '🐟 Fish Audio 真人音色';
   FISH_AUDIO_VOICES.forEach((fv) => {
@@ -636,18 +649,6 @@ function populateVoices() {
     fishGroup.appendChild(opt);
   });
   dom.voiceSelect.appendChild(fishGroup);
-
-  // 0.6 Gemini 3.8 原生 AI 音色
-  const geminiGroup = document.createElement('optgroup');
-  geminiGroup.label = '✨ Gemini 原生 AI 音色（中英双语）';
-  GEMINI_AUDIO_VOICES.forEach((gv) => {
-    const opt = document.createElement('option');
-    opt.value = gv.id;
-    opt.textContent = gv.label;
-    if (gv.id === state.selectedVoiceURI) opt.selected = true;
-    geminiGroup.appendChild(opt);
-  });
-  dom.voiceSelect.appendChild(geminiGroup);
   updateFishKeyBtn();
 
   // 1. 本地 AI 风格调校音色（离线可用）
@@ -1371,17 +1372,24 @@ async function speakFromSentence(index) {
   const isAutoMatch = !state.selectedVoiceURI;
   const isFreeAi = state.selectedVoiceURI.startsWith('ai-free:');
   if (isAutoMatch || isFreeAi) {
+    const pickEdgeFallbackVoice = (t) => {
+      const hasZh = /[\u4e00-\u9fa5]/.test(t);
+      const hasEn = /[a-zA-Z]/.test(t);
+      return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
+    };
+
     const pickVoice = (t) => {
       if (isFreeAi) {
         let v = state.selectedVoiceURI.replace('ai-free:', '');
-        if (!v.startsWith('fish:') && /[\u4e00-\u9fa5]/.test(t) && v.startsWith('en-') && !v.includes('Multilingual')) {
+        if (!v.startsWith('fish:') && !v.startsWith('gemini:') && /[\u4e00-\u9fa5]/.test(t) && v.startsWith('en-') && !v.includes('Multilingual')) {
           v = EN_MALE_VOICES.has(v) ? 'en-US-AndrewMultilingualNeural' : 'en-US-AvaMultilingualNeural';
         }
         return v;
       }
-      const hasZh = /[\u4e00-\u9fa5]/.test(t);
-      const hasEn = /[a-zA-Z]/.test(t);
-      return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
+      if (GEMINI_TTS_ENDPOINT && Date.now() >= state.geminiFallbackUntil) {
+        return 'gemini:Kore';
+      }
+      return pickEdgeFallbackVoice(t);
     };
 
     // 提前预取后 3 句，避免短句/问句后出现等待卡顿
@@ -1392,8 +1400,8 @@ async function speakFromSentence(index) {
       }
     }
 
+    const currentVoiceId = pickVoice(text);
     try {
-      const currentVoiceId = pickVoice(text);
       if (currentVoiceId.startsWith('fish:') && !state.ttsPrefetchCache.has(getFreeAiTTSCacheKey(text, currentVoiceId))) {
         showToast('Fish 免费通道合成中，首句约需 15–40 秒...');
       }
@@ -1403,6 +1411,18 @@ async function speakFromSentence(index) {
       return;
     } catch (err) {
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+      if (isAutoMatch && currentVoiceId.startsWith('gemini:')) {
+        state.geminiFallbackUntil = Date.now() + 60000;
+        showToast('Gemini 暂时繁忙，已自动切换至晓晓/Aria');
+        try {
+          const fallbackBuf = await fetchFreeAiTTSBuffer(text, pickEdgeFallbackVoice(text));
+          if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+          await playAudioBuffer(fallbackBuf, currentSession, index);
+          return;
+        } catch (_) {
+          if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+        }
+      }
       if (err?.code === 'CF_PROXY_UNDEPLOYED') {
         stopPlayback();
         showToast('请先完成 Cloudflare Worker 代理部署后再使用 Gemini 音色');
@@ -2406,7 +2426,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=17').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=18').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
