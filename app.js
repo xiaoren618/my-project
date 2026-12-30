@@ -275,6 +275,16 @@ function formatSeconds(sec) {
    ========================================================================== */
 
 const FREE_AI_TTS_ENDPOINT = 'https://moyun-tts-proxy-1071353872454.asia-south1.run.app/v1/audio/speech';
+const FISH_TTS_ENDPOINT = FREE_AI_TTS_ENDPOINT;
+
+const EN_MALE_VOICES = new Set([
+  'en-US-GuyNeural',
+  'en-US-AndrewNeural',
+  'en-US-BrianNeural',
+  'en-US-ChristopherNeural',
+  'en-US-EricNeural',
+  'en-GB-RyanNeural'
+]);
 
 const FREE_AI_VOICES = [
   { id: 'ai-free:zh-CN-XiaoxiaoNeural', voice: 'zh-CN-XiaoxiaoNeural', lang: 'zh', label: '晓晓 · 温暖女声（推荐听书）' },
@@ -360,17 +370,19 @@ const state = {
   sleepIntervalId: null,
   audioEl: new Audio(),
   ttsAudioEl: new Audio(),
+  ttsStreamAudioEl: new Audio(),
   keepAliveAudioEl: new Audio(),
   keepAliveUrl: null,
   audioCtx: null,
   ttsGainNode: null,
+  ttsStreamDest: null,
   activeBufferSource: null,
   ttsPrefetchCache: new Map(),
   ttsInFlight: new Map(),
   currentObjectUrl: null
 };
 
-[state.audioEl, state.ttsAudioEl, state.keepAliveAudioEl].forEach((el) => {
+[state.audioEl, state.ttsAudioEl, state.ttsStreamAudioEl, state.keepAliveAudioEl].forEach((el) => {
   el.playsInline = true;
   el.setAttribute('playsinline', '');
   el.preload = 'auto';
@@ -1042,10 +1054,39 @@ function ensureAudioContext() {
     state.audioCtx = new Ctx();
     state.ttsGainNode = state.audioCtx.createGain();
     state.ttsGainNode.gain.value = state.isMuted ? 0 : state.volume;
-    state.ttsGainNode.connect(state.audioCtx.destination);
+
+    // 优先经 MediaStreamDestination 输出到单一持久 <audio>，避免 iOS 息屏挂起 WebAudio
+    if (typeof state.audioCtx.createMediaStreamDestination === 'function') {
+      try {
+        state.ttsStreamDest = state.audioCtx.createMediaStreamDestination();
+        state.ttsGainNode.connect(state.ttsStreamDest);
+        state.ttsStreamAudioEl.srcObject = state.ttsStreamDest.stream;
+        state.ttsStreamAudioEl.volume = 1.0;
+      } catch (_) {
+        state.ttsStreamDest = null;
+        state.ttsGainNode.connect(state.audioCtx.destination);
+      }
+    } else {
+      state.ttsGainNode.connect(state.audioCtx.destination);
+    }
+
+    state.audioCtx.onstatechange = () => {
+      if (state.isPlaying && (state.audioCtx.state === 'suspended' || state.audioCtx.state === 'interrupted')) {
+        state.audioCtx.resume().catch(() => {});
+      }
+    };
   }
-  if (state.audioCtx.state === 'suspended') {
+  if (state.audioCtx.state === 'suspended' || state.audioCtx.state === 'interrupted') {
     state.audioCtx.resume().catch(() => {});
+  }
+  if (state.ttsStreamDest && state.ttsStreamAudioEl.paused) {
+    state.ttsStreamAudioEl.play().catch(() => {
+      try {
+        state.ttsGainNode.disconnect(state.ttsStreamDest);
+        state.ttsGainNode.connect(state.audioCtx.destination);
+      } catch (_) {}
+      state.ttsStreamDest = null;
+    });
   }
   return state.audioCtx;
 }
@@ -1094,6 +1135,9 @@ function stopPlayback() {
   stopKeepAliveAudio();
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
+  }
+  if (!state.ttsStreamAudioEl.paused) {
+    state.ttsStreamAudioEl.pause();
   }
   if (!state.ttsAudioEl.paused) {
     state.ttsAudioEl.pause();
@@ -1166,14 +1210,15 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey) {
 }
 
 function fetchFreeAiTTSBuffer(text, voiceId) {
+  const isFish = voiceId.startsWith('fish:');
   const headers = { 'Content-Type': 'application/json' };
-  if (voiceId.startsWith('fish:') && state.fishApiKey) {
+  if (isFish && state.fishApiKey) {
     headers['X-Fish-Api-Key'] = state.fishApiKey;
   }
-  const keyTag = voiceId.startsWith('fish:') ? (state.fishApiKey ? 'key' : 'nokey') : 'edge';
+  const keyTag = isFish ? (state.fishApiKey ? 'key' : 'nokey') : 'edge';
   const cacheKey = `free|${keyTag}|${voiceId}|${state.speed}|${text}`;
   return fetchTTSBuffer(
-    FREE_AI_TTS_ENDPOINT,
+    isFish ? FISH_TTS_ENDPOINT : FREE_AI_TTS_ENDPOINT,
     headers,
     { input: text, voice: voiceId, speed: state.speed },
     cacheKey
@@ -1187,7 +1232,7 @@ async function playAudioBuffer(arrayBuffer, currentSession, index) {
   const ctx = ensureAudioContext();
   if (ctx) {
     try {
-      if (ctx.state === 'suspended') {
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
         await ctx.resume();
       }
       const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
@@ -1251,7 +1296,13 @@ async function speakFromSentence(index) {
   const isFreeAi = state.selectedVoiceURI.startsWith('ai-free:');
   if (isAutoMatch || isFreeAi) {
     const pickVoice = (t) => {
-      if (isFreeAi) return state.selectedVoiceURI.replace('ai-free:', '');
+      if (isFreeAi) {
+        let v = state.selectedVoiceURI.replace('ai-free:', '');
+        if (!v.startsWith('fish:') && /[\u4e00-\u9fa5]/.test(t) && v.startsWith('en-') && !v.includes('Multilingual')) {
+          v = EN_MALE_VOICES.has(v) ? 'en-US-AndrewMultilingualNeural' : 'en-US-AvaMultilingualNeural';
+        }
+        return v;
+      }
       const hasZh = /[\u4e00-\u9fa5]/.test(t);
       const hasEn = /[a-zA-Z]/.test(t);
       return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
@@ -2267,7 +2318,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=13').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=14').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
