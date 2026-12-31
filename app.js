@@ -201,6 +201,23 @@ const GEMINI_AUDIO_VOICES = [
   { id: 'ai-free:gemini:Orus', voice: 'gemini:Orus', lang: 'zh', label: 'Gemini · Orus（稳重播音男声）' }
 ];
 
+const GEMINI_MALE_VOICES = new Set([
+  'gemini:Puck',
+  'gemini:Charon',
+  'gemini:Fenrir',
+  'gemini:Orus'
+]);
+
+function pickSameGenderCloudFallback(voiceId, text) {
+  const hasZh = /[\u4e00-\u9fa5]/.test(text || '');
+  const hasEn = /[a-zA-Z]/.test(text || '');
+  const isMale = GEMINI_MALE_VOICES.has(voiceId);
+  if (!hasZh && hasEn) {
+    return isMale ? 'en-US-AndrewMultilingualNeural' : 'en-US-AvaMultilingualNeural';
+  }
+  return isMale ? 'zh-CN-YunxiNeural' : 'zh-CN-XiaoxiaoNeural';
+}
+
 const AI_LOCAL_PRESETS = [
   { id: 'ai-preset:zh-xiaoqing', label: 'AI 晓晴 · 知性女声（自然听书）', lang: 'zh', pitch: 1.03, rateScale: 0.96 },
   { id: 'ai-preset:zh-zimo', label: 'AI 子墨 · 温润男声（夜读旁白）', lang: 'zh', pitch: 0.92, rateScale: 0.94 },
@@ -262,6 +279,7 @@ const state = {
   scrollSyncRaf: 0,
   scrollSaveTimer: null,
   geminiFallbackUntil: 0,
+  geminiFallbackNotifiedAt: 0,
   currentObjectUrl: null
 };
 
@@ -511,12 +529,12 @@ function populateVoices() {
 
   const defaultOpt = document.createElement('option');
   defaultOpt.value = '';
-  defaultOpt.textContent = '自动匹配 · 优先 Gemini 3.8（Kore）';
+  defaultOpt.textContent = '自动匹配 · 晓晓 / Aria（免限额稳定真人 AI）';
   dom.voiceSelect.appendChild(defaultOpt);
 
-  // 0. Gemini 3.8 原生 AI 音色（优先推荐，中英双语免 Key）
+  // 0. Gemini 3.8 原生 AI 音色（Free Tier 10次/日，超限自动同性别续播）
   const geminiGroup = document.createElement('optgroup');
-  geminiGroup.label = '✨ Gemini 3.8 原生 AI 音色（推荐 · 中英双语）';
+  geminiGroup.label = '✨ Gemini 3.8 原生 AI（免费 10次/日 · 超限自动续播）';
   GEMINI_AUDIO_VOICES.forEach((gv) => {
     const opt = document.createElement('option');
     opt.value = gv.id;
@@ -676,6 +694,7 @@ function renderLibrary() {
       btn.appendChild(delBtn);
       dom.bookList.appendChild(btn);
     });
+  syncNativeLibrary();
 }
 
 async function selectBook(bookId, autoPlay = false) {
@@ -833,7 +852,7 @@ function activateChapterState(book, chapterIdx, { resetSentence = false, persist
   updateMediaSession(book, chapter);
   if (persist) {
     book.progress.updatedAt = Date.now();
-    dbSaveProgress(book.id, book.progress);
+    dbSaveProgress(book.id, book.progress).catch(() => {});
   }
 }
 
@@ -881,7 +900,7 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
         book.progress.updatedAt = Date.now();
         highlightSentence(sIdx, false, chapterIdx);
         updateTTSProgressUI(sIdx, state.sentences.length);
-        dbSaveProgress(book.id, book.progress);
+        dbSaveProgress(book.id, book.progress).catch(() => {});
         if (state.isPlaying) {
           speakFromSentence(sIdx);
         } else {
@@ -1137,6 +1156,7 @@ function setPlayingUI(playing) {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
   }
+  syncNativeNowPlaying();
 }
 
 function isGeminiSelected() {
@@ -1213,6 +1233,17 @@ function stopKeepAliveAudio() {
   }
 }
 
+function fallbackWebAudioToDirectDestination() {
+  if (!state.audioCtx || !state.voiceBoostChain || !state.ttsStreamDest) return;
+  try {
+    state.voiceBoostChain.output.disconnect(state.ttsStreamDest);
+  } catch (_) {}
+  try {
+    state.voiceBoostChain.output.connect(state.audioCtx.destination);
+  } catch (_) {}
+  state.ttsStreamDest = null;
+}
+
 function ensureAudioContext() {
   const Ctx = window.AudioContext || window.webkitAudioContext;
   if (!Ctx) return null;
@@ -1248,16 +1279,21 @@ function ensureAudioContext() {
   if (state.audioCtx.state === 'suspended' || state.audioCtx.state === 'interrupted') {
     state.audioCtx.resume().catch(() => {});
   }
-  if (state.ttsStreamDest && state.ttsStreamAudioEl.paused) {
-    state.ttsStreamAudioEl.play().catch(() => {
-      try {
-        state.voiceBoostChain.output.disconnect(state.ttsStreamDest);
-        state.voiceBoostChain.output.connect(state.audioCtx.destination);
-      } catch (_) {}
-      state.ttsStreamDest = null;
-    });
-  }
   return state.audioCtx;
+}
+
+async function ensureTtsStreamReady() {
+  if (!state.ttsStreamDest) return;
+  if (!state.ttsStreamAudioEl.paused) return;
+  try {
+    await state.ttsStreamAudioEl.play();
+  } catch (_) {
+    fallbackWebAudioToDirectDestination();
+    return;
+  }
+  if (state.ttsStreamAudioEl.paused) {
+    fallbackWebAudioToDirectDestination();
+  }
 }
 
 function stopActiveBufferSource() {
@@ -1282,6 +1318,12 @@ function startPlayback() {
     if (!isCloud && !('speechSynthesis' in window)) {
       showToast('当前浏览器不支持系统语音朗读');
       return;
+    }
+    const nativeBridge = getNativeIosBridge();
+    if (nativeBridge) {
+      try {
+        nativeBridge.postMessage({ type: 'activateAudioSession' });
+      } catch (_) {}
     }
     ensureAudioContext();
     startKeepAliveAudio();
@@ -1388,14 +1430,22 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
         }
         if (!resp.ok) {
           let userMessage = `HTTP ${resp.status}`;
+          let serverCode = '';
           try {
             const payload = await resp.json();
             userMessage = payload?.error || payload?.message || userMessage;
+            serverCode = payload?.code || '';
           } catch (_) {}
           const err = new Error(`HTTP ${resp.status}`);
           err.status = resp.status;
           err.userMessage = userMessage;
-          if (resp.status === 400 || resp.status === 402 || resp.status === 403) {
+          if (serverCode) err.code = serverCode;
+          if (
+            resp.status === 400 ||
+            resp.status === 402 ||
+            resp.status === 403 ||
+            serverCode === 'gemini_daily_quota'
+          ) {
             throw err;
           }
           if (resp.status === 429 && attempt < maxAttempts - 1) {
@@ -1430,6 +1480,7 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
         if (
           err?.code === 'MISSING_FISH_KEY' ||
           err?.code === 'MISSING_GEMINI_KEY' ||
+          err?.code === 'gemini_daily_quota' ||
           err?.status === 400 ||
           err?.status === 401 ||
           err?.status === 402 ||
@@ -1560,7 +1611,12 @@ function startSentenceProgressAnim(chapterIdx, index, durationSec) {
   state.sentProgressRaf = requestAnimationFrame(tick);
 }
 
-async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate = 1.0) {
+async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate = 1.0, mimeType = 'audio/mpeg') {
+  if (!arrayBuffer || arrayBuffer.byteLength < 64) {
+    const emptyErr = new Error('EMPTY_AUDIO_BUFFER');
+    emptyErr.code = 'EMPTY_AUDIO';
+    throw emptyErr;
+  }
   if ('mediaSession' in navigator) {
     navigator.mediaSession.playbackState = 'playing';
   }
@@ -1573,7 +1629,13 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
         if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
           await ctx.resume();
         }
+        await ensureTtsStreamReady();
         const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+        if (!decoded || decoded.duration < 0.05) {
+          const shortErr = new Error('DECODED_TOO_SHORT');
+          shortErr.code = 'EMPTY_AUDIO';
+          throw shortErr;
+        }
         if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
         stopActiveBufferSource();
         const src = ctx.createBufferSource();
@@ -1590,12 +1652,15 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
         };
         src.start(0);
         return;
-      } catch (_) {
+      } catch (decodeErr) {
+        if (decodeErr?.code === 'EMPTY_AUDIO') {
+          throw decodeErr;
+        }
         // Fall back to HTMLAudioElement if WebAudio decode fails
       }
     }
   }
-  const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: 'audio/mpeg' }));
+  const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: mimeType || 'audio/mpeg' }));
   state.ttsAudioEl.src = blobUrl;
   state.ttsAudioEl.volume = state.isMuted ? 0 : state.volume;
   state.ttsAudioEl.preservesPitch = true;
@@ -1641,7 +1706,8 @@ async function speakFromSentence(index) {
   highlightSentence(index, true, book.progress.chapterIndex);
   updateTTSProgressUI(index, state.sentences.length);
   // 拆表后仅写入 ~80 字节进度记录，彻底告别逐句整本重写
-  dbSaveProgress(book.id, book.progress);
+  dbSaveProgress(book.id, book.progress).catch(() => {});
+  syncNativeNowPlaying();
 
   // 0. 免费真人 AI 音色（自动匹配 或 手动选择 ai-free:）
   const isAutoMatch = !state.selectedVoiceURI;
@@ -1653,17 +1719,21 @@ async function speakFromSentence(index) {
       return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
     };
 
+    const rawSelectedVoice = isFreeAi ? state.selectedVoiceURI.replace('ai-free:', '') : '';
+    const isGeminiBackedOff = !state.geminiApiKey && Date.now() < state.geminiFallbackUntil;
+
     const pickVoice = (t) => {
       if (isFreeAi) {
-        let v = state.selectedVoiceURI.replace('ai-free:', '');
+        let v = rawSelectedVoice;
+        if (v.startsWith('gemini:') && isGeminiBackedOff) {
+          return pickSameGenderCloudFallback(v, t);
+        }
         if (!v.startsWith('fish:') && !v.startsWith('gemini:') && /[\u4e00-\u9fa5]/.test(t) && v.startsWith('en-') && !v.includes('Multilingual')) {
           v = EN_MALE_VOICES.has(v) ? 'en-US-AndrewMultilingualNeural' : 'en-US-AvaMultilingualNeural';
         }
         return v;
       }
-      if (GEMINI_TTS_ENDPOINT && Date.now() >= state.geminiFallbackUntil) {
-        return 'gemini:Kore';
-      }
+      // 自动匹配默认走免限额稳定云端真人音色（晓晓 / Aria）
       return pickEdgeFallbackVoice(t);
     };
 
@@ -1671,8 +1741,9 @@ async function speakFromSentence(index) {
     const isFishVoice = currentVoiceId.startsWith('fish:');
     const isGeminiVoice = currentVoiceId.startsWith('gemini:');
     const isSerialChannel = isFishVoice || isGeminiVoice;
+    const isGeminiFreeTier = isGeminiVoice && !state.geminiApiKey;
 
-    // 仅 Edge TTS 提前并发预取后 2 句；Fish / Gemini 必须串行预取避免并发打爆免费队列/限流
+    // 仅 Edge TTS 提前并发预取后 2 句；Fish 串行预取；Gemini 免费额度（10次/日）禁止预取避免浪费
     if (!isSerialChannel) {
       for (let offset = 1; offset <= 2; offset++) {
         if (index + offset < state.sentences.length) {
@@ -1697,10 +1768,17 @@ async function speakFromSentence(index) {
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
 
       const playbackRate = isFishVoice ? state.speed : 1.0;
-      await playAudioBuffer(buf, currentSession, index, playbackRate);
+      const mimeType = isGeminiVoice ? 'audio/wav' : 'audio/mpeg';
+      await playAudioBuffer(buf, currentSession, index, playbackRate, mimeType);
 
-      // Fish / Gemini：当前句已开始播放后再串行预取下 1 句
-      if (isSerialChannel && currentSession === state.ttsSessionId && state.isPlaying && index + 1 < state.sentences.length) {
+      // Fish 与自定义 Key Gemini：当前句已开始播放后再串行预取下 1 句
+      if (
+        isSerialChannel &&
+        !isGeminiFreeTier &&
+        currentSession === state.ttsSessionId &&
+        state.isPlaying &&
+        index + 1 < state.sentences.length
+      ) {
         const nextText = state.sentences[index + 1];
         fetchFreeAiTTSBuffer(nextText, pickVoice(nextText)).catch(() => {});
       }
@@ -1708,18 +1786,33 @@ async function speakFromSentence(index) {
     } catch (err) {
       if (state.activeFishController === fishController) state.activeFishController = null;
       if (err?.code === 'ABORTED' || currentSession !== state.ttsSessionId || !state.isPlaying) return;
-      if (isAutoMatch && isGeminiVoice) {
-        state.geminiFallbackUntil = Date.now() + 60000;
-        showToast('Gemini 暂时繁忙，已自动切换至晓晓/Aria');
+
+      if (isGeminiVoice && err?.code !== 'MISSING_GEMINI_KEY' && err?.code !== 'CF_PROXY_UNDEPLOYED') {
+        const isDailyQuota = err?.code === 'gemini_daily_quota';
+        const backoffMs = isDailyQuota ? 30 * 60 * 1000 : 60 * 1000;
+        if (!state.geminiApiKey) {
+          state.geminiFallbackUntil = Date.now() + backoffMs;
+        }
+        const nowTs = Date.now();
+        if (nowTs - state.geminiFallbackNotifiedAt > 15000) {
+          state.geminiFallbackNotifiedAt = nowTs;
+          showToast(
+            isDailyQuota
+              ? 'Gemini 今日免费额度已达上限，已自动切换同性别云端音色续播（可配置自有 Key 解锁）'
+              : 'Gemini 暂时繁忙或异常，已自动切换同性别云端音色续播'
+          );
+        }
         try {
-          const fallbackBuf = await fetchFreeAiTTSBuffer(text, pickEdgeFallbackVoice(text));
+          const fallbackVoice = pickSameGenderCloudFallback(currentVoiceId, text);
+          const fallbackBuf = await fetchFreeAiTTSBuffer(text, fallbackVoice);
           if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
-          await playAudioBuffer(fallbackBuf, currentSession, index);
+          await playAudioBuffer(fallbackBuf, currentSession, index, 1.0, 'audio/mpeg');
           return;
         } catch (_) {
           if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
         }
       }
+
       if (err?.code === 'CF_PROXY_UNDEPLOYED') {
         stopPlayback();
         showToast('请先完成 Cloudflare Worker 代理部署后再使用 Gemini 音色');
@@ -1734,8 +1827,8 @@ async function speakFromSentence(index) {
       if (isFishVoice) {
         stopPlayback();
         const msg = err?.code === 'TIMEOUT'
-          ? 'Fish 免费通道排队超时，可重试或切换 Gemini/晓晓音色'
-          : (err?.userMessage || 'Fish Audio 合成失败，可重试或切换 Gemini/晓晓音色');
+          ? 'Fish 免费通道排队超时，可重试或切换晓晓/云希音色'
+          : (err?.userMessage || 'Fish Audio 合成失败，可重试或切换晓晓/云希音色');
         showToast(msg);
         return;
       }
@@ -1842,7 +1935,7 @@ function skipStep(direction) {
     book.progress.updatedAt = Date.now();
     highlightSentence(next, true, book.progress.chapterIndex);
     updateTTSProgressUI(next, state.sentences.length);
-    dbSaveProgress(book.id, book.progress);
+    dbSaveProgress(book.id, book.progress).catch(() => {});
     if (state.isPlaying) speakFromSentence(next);
   } else {
     const stepSec = Math.max(5, Math.min(60, Number(state.skipSeconds) || 15));
@@ -1853,7 +1946,7 @@ function skipStep(direction) {
     state.audioEl.currentTime = target;
     book.progress.audioTime = target;
     book.progress.updatedAt = Date.now();
-    dbSaveProgress(book.id, book.progress);
+    dbSaveProgress(book.id, book.progress).catch(() => {});
     updateAudioProgressUI();
   }
 }
@@ -1862,7 +1955,61 @@ function skipStep(direction) {
    Media Session API (iOS Lock Screen & macOS Control Center)
    ========================================================================== */
 
+function getNativeIosBridge() {
+  return window.webkit?.messageHandlers?.moyunNative || null;
+}
+
+function syncNativeLibrary() {
+  const bridge = getNativeIosBridge();
+  if (!bridge) return;
+  try {
+    const activeBook = getActiveBook();
+    bridge.postMessage({
+      type: 'syncLibrary',
+      books: state.books.slice(0, 100).map((b) => ({
+        id: b.id,
+        title: b.title || '未命名',
+        author: b.author || '未知作者',
+        type: b.type || 'tts',
+        chapterCount: b.chapters?.length || 0,
+        chapterIndex: b.progress?.chapterIndex || 0
+      })),
+      activeBookId: activeBook?.id || '',
+      chapters: (activeBook?.chapters || []).slice(0, 300).map((ch, idx) => ({
+        index: idx,
+        title: ch.title || `第 ${idx + 1} 章`
+      }))
+    });
+  } catch (_) {}
+}
+
+function syncNativeNowPlaying() {
+  const bridge = getNativeIosBridge();
+  if (!bridge) return;
+  try {
+    const book = getActiveBook();
+    const chIdx = book?.progress?.chapterIndex || 0;
+    const ch = book?.chapters?.[chIdx];
+    const isAudio = book?.type === 'audio';
+    bridge.postMessage({
+      type: 'syncNowPlaying',
+      bookId: book?.id || '',
+      bookTitle: book?.title || '墨韵听书',
+      author: book?.author || '未知作者',
+      chapterIndex: chIdx,
+      chapterTitle: ch?.title || '未选择章节',
+      isPlaying: Boolean(state.isPlaying),
+      playbackRate: Number(state.speed) || 1.0,
+      skipSeconds: Math.max(5, Math.min(60, Number(state.skipSeconds) || 15)),
+      elapsed: isAudio ? Number(state.audioEl.currentTime || 0) : Number(book?.progress?.sentenceIndex || 0),
+      duration: isAudio ? Number(state.audioEl.duration || 0) : Math.max(1, state.sentences.length)
+    });
+  } catch (_) {}
+}
+
 function updateMediaSession(book, chapter) {
+  syncNativeLibrary();
+  syncNativeNowPlaying();
   if (!('mediaSession' in navigator)) return;
   navigator.mediaSession.metadata = new MediaMetadata({
     title: chapter.title,
@@ -2226,6 +2373,7 @@ function wireEvents() {
     } else if (restartTTS && book?.type === 'tts' && state.isPlaying) {
       speakFromSentence(book.progress.sentenceIndex || 0);
     }
+    syncNativeNowPlaying();
   };
   applySpeed(state.speed, false);
 
@@ -2282,8 +2430,13 @@ function wireEvents() {
     document.getElementById('btn-save-fish-key')?.addEventListener('click', () => {
       const isGemini = isGeminiSelected();
       const val = dom.fishKeyInput.value.trim();
-      if (isGemini) state.geminiApiKey = val;
-      else state.fishApiKey = val;
+      if (isGemini) {
+        state.geminiApiKey = val;
+        state.geminiFallbackUntil = 0;
+        state.geminiFallbackNotifiedAt = 0;
+      } else {
+        state.fishApiKey = val;
+      }
       saveSettings();
       dom.fishKeyModal.hidden = true;
       showToast(
@@ -2396,7 +2549,7 @@ function wireEvents() {
     if (now - lastAudioSaveTs > 3000) {
       lastAudioSaveTs = now;
       book.progress.updatedAt = now;
-      dbSaveProgress(book.id, book.progress);
+      dbSaveProgress(book.id, book.progress).catch(() => {});
     }
   });
 
@@ -2987,6 +3140,8 @@ function wireEvents() {
       state.appAccessToken = document.getElementById('setting-app-token').value.trim();
       state.geminiApiKey = document.getElementById('setting-gemini-key').value.trim();
       state.fishApiKey = document.getElementById('setting-fish-key').value.trim();
+      state.geminiFallbackUntil = 0;
+      state.geminiFallbackNotifiedAt = 0;
       saveSettings();
       dom.settingsModal.hidden = true;
       showToast('已保存口令与密钥配置');
@@ -3506,11 +3661,50 @@ async function init() {
     state.books.find((b) => b.id === state.activeBookId)?.id || state.books[0]?.id || null;
   await selectBook(initialId, false);
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=21').then((reg) => {
+  const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
+  if ('serviceWorker' in navigator && !isCustomAppScheme) {
+    navigator.serviceWorker.register('./sw.js?v=22').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
+
+  window.__moyunNativeCommand = async (raw) => {
+    const cmd = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
+    const type = cmd.type;
+    const book = getActiveBook();
+    if (type === 'play') {
+      if (!state.isPlaying) startPlayback();
+    } else if (type === 'pause') {
+      if (state.isPlaying) stopPlayback();
+    } else if (type === 'toggle') {
+      togglePlayPause();
+    } else if (type === 'nextChapter' && book) {
+      await jumpToChapter((book.progress.chapterIndex || 0) + 1, state.isPlaying);
+    } else if (type === 'prevChapter' && book) {
+      await jumpToChapter((book.progress.chapterIndex || 0) - 1, state.isPlaying);
+    } else if (type === 'skipForward') {
+      skipStep(1);
+    } else if (type === 'skipBackward') {
+      skipStep(-1);
+    } else if (type === 'selectBook' && cmd.bookId) {
+      await selectBook(cmd.bookId, cmd.autoPlay !== false);
+    } else if (type === 'selectChapter' && book && Number.isInteger(cmd.chapterIndex)) {
+      await jumpToChapter(cmd.chapterIndex, cmd.autoPlay !== false);
+    } else if (type === 'setSpeed' && Number.isFinite(Number(cmd.speed))) {
+      const s = Math.round(Math.max(0.5, Math.min(3.0, Number(cmd.speed))) * 100) / 100;
+      state.speed = s;
+      dom.btnSpeed.textContent = `${Number.isInteger(s) ? s.toFixed(1) : s}x`;
+      saveSettings();
+      if (book?.type === 'audio') {
+        state.audioEl.playbackRate = s;
+      } else if (book?.type === 'tts' && state.isPlaying) {
+        speakFromSentence(book.progress.sentenceIndex || 0);
+      }
+      syncNativeNowPlaying();
+    }
+  };
+  syncNativeLibrary();
+  syncNativeNowPlaying();
 }
 
 init();

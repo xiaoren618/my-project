@@ -5,11 +5,13 @@ const DEFAULT_ALLOWED_ORIGINS = [
 	"https://moyun-audio.sy169856982.workers.dev",
 	"https://localhost",
 	"capacitor://localhost",
+	"moyun://app",
 ];
 
 const ALLOWED_FISH_FREE_MODELS = new Set(["s3-pro-free", "s2.1-pro-free"]);
 const ALLOWED_WEBDAV_METHODS = new Set(["GET", "PUT", "PROPFIND", "MKCOL", "HEAD"]);
 const FISH_UPSTREAM_TIMEOUT_MS = 45_000;
+const GEMINI_TTS_TIMEOUT_MS = 25_000;
 const AI_UPSTREAM_TIMEOUT_MS = 20_000;
 const MAX_TTS_CHARS = 1200;
 const MAX_WEBDAV_BYTES = 15 * 1024 * 1024;
@@ -96,7 +98,7 @@ interface GeminiInteractionResponse {
 }
 
 type JsonBody =
-	| { error: string; message?: string; detail?: string }
+	| { error: string; code?: string; message?: string; detail?: string }
 	| {
 			ok: boolean;
 			service: string;
@@ -305,6 +307,190 @@ function base64ToUint8Array(b64: string): Uint8Array {
 	return bytes;
 }
 
+interface GeminiAudioChunk {
+	data: string;
+	mimeType?: string;
+}
+
+interface ParsedWav {
+	sampleRate: number;
+	numChannels: number;
+	bitsPerSample: number;
+	pcm: Uint8Array;
+}
+
+function readAscii(bytes: Uint8Array, offset: number, length: number): string {
+	let out = "";
+	for (let i = 0; i < length && offset + i < bytes.length; i++) {
+		out += String.fromCharCode(bytes[offset + i]);
+	}
+	return out;
+}
+
+function parseWavContainer(bytes: Uint8Array): ParsedWav | null {
+	if (bytes.length < 44) {
+		return null;
+	}
+	if (readAscii(bytes, 0, 4) !== "RIFF" || readAscii(bytes, 8, 4) !== "WAVE") {
+		return null;
+	}
+	const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	let offset = 12;
+	let sampleRate = 24_000;
+	let numChannels = 1;
+	let bitsPerSample = 16;
+	let pcm: Uint8Array | null = null;
+
+	while (offset + 8 <= bytes.length) {
+		const chunkId = readAscii(bytes, offset, 4);
+		const chunkSize = view.getUint32(offset + 4, true);
+		const dataStart = offset + 8;
+		const dataEnd = Math.min(bytes.length, dataStart + chunkSize);
+		if (chunkId === "fmt " && chunkSize >= 16 && dataStart + 16 <= bytes.length) {
+			numChannels = view.getUint16(dataStart + 2, true) || 1;
+			sampleRate = view.getUint32(dataStart + 4, true) || 24_000;
+			bitsPerSample = view.getUint16(dataStart + 14, true) || 16;
+		} else if (chunkId === "data") {
+			pcm = bytes.slice(dataStart, dataEnd);
+			break;
+		}
+		offset = dataStart + chunkSize + (chunkSize % 2);
+	}
+	if (!pcm) {
+		return null;
+	}
+	return { sampleRate, numChannels, bitsPerSample, pcm };
+}
+
+function wrapPcmAsWav(
+	pcm: Uint8Array,
+	sampleRate = 24_000,
+	numChannels = 1,
+	bitsPerSample = 16,
+): Uint8Array {
+	const blockAlign = (numChannels * bitsPerSample) / 8;
+	const byteRate = sampleRate * blockAlign;
+	const out = new Uint8Array(44 + pcm.length);
+	const view = new DataView(out.buffer);
+	const writeStr = (pos: number, value: string) => {
+		for (let i = 0; i < value.length; i++) {
+			out[pos + i] = value.charCodeAt(i);
+		}
+	};
+	writeStr(0, "RIFF");
+	view.setUint32(4, 36 + pcm.length, true);
+	writeStr(8, "WAVE");
+	writeStr(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, numChannels, true);
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, byteRate, true);
+	view.setUint16(32, blockAlign, true);
+	view.setUint16(34, bitsPerSample, true);
+	writeStr(36, "data");
+	view.setUint32(40, pcm.length, true);
+	out.set(pcm, 44);
+	return out;
+}
+
+function concatUint8Arrays(parts: Array<Uint8Array>): Uint8Array {
+	const total = parts.reduce((sum, item) => sum + item.length, 0);
+	const merged = new Uint8Array(total);
+	let offset = 0;
+	for (const item of parts) {
+		merged.set(item, offset);
+		offset += item.length;
+	}
+	return merged;
+}
+
+function parseSampleRateFromMime(mimeType: string): number {
+	const match = /rate=(\d{4,6})/i.exec(mimeType);
+	if (!match) {
+		return 24_000;
+	}
+	const rate = Number(match[1]);
+	return Number.isFinite(rate) && rate >= 8000 && rate <= 96_000 ? rate : 24_000;
+}
+
+function hasKnownAudioContainerHeader(bytes: Uint8Array): boolean {
+	if (bytes.length < 4) {
+		return false;
+	}
+	const tag = readAscii(bytes, 0, 4);
+	if (tag === "RIFF" || tag === "OggS" || tag === "fLaC") {
+		return true;
+	}
+	if (readAscii(bytes, 0, 3) === "ID3") {
+		return true;
+	}
+	// MP3 frame sync (0xFF followed by 0xE0 mask)
+	if (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0) {
+		return true;
+	}
+	return false;
+}
+
+export function assembleGeminiAudio(chunks: Array<GeminiAudioChunk>): {
+	bytes: Uint8Array;
+	contentType: string;
+} {
+	const decoded: Array<{ bytes: Uint8Array; mimeType: string }> = [];
+	for (const chunk of chunks) {
+		if (!chunk.data) {
+			continue;
+		}
+		decoded.push({
+			bytes: base64ToUint8Array(chunk.data),
+			mimeType: (chunk.mimeType || "audio/wav").toLowerCase(),
+		});
+	}
+	if (decoded.length === 0) {
+		return { bytes: new Uint8Array(0), contentType: "audio/wav" };
+	}
+
+	const firstMime = decoded[0].mimeType;
+	const looksLikeRawPcm =
+		firstMime.startsWith("audio/l16") ||
+		firstMime.startsWith("audio/pcm") ||
+		!hasKnownAudioContainerHeader(decoded[0].bytes);
+
+	if (looksLikeRawPcm) {
+		const pcm = concatUint8Arrays(decoded.map((item) => item.bytes));
+		const sampleRate = parseSampleRateFromMime(firstMime);
+		return {
+			bytes: wrapPcmAsWav(pcm, sampleRate, 1, 16),
+			contentType: "audio/wav",
+		};
+	}
+
+	if (decoded.length === 1) {
+		const normalizedType = firstMime.includes("wav") ? "audio/wav" : firstMime;
+		return { bytes: decoded[0].bytes, contentType: normalizedType };
+	}
+
+	const wavParts = decoded.map((item) => parseWavContainer(item.bytes));
+	if (wavParts.every((part) => part !== null)) {
+		const firstWav = wavParts[0];
+		const mergedPcm = concatUint8Arrays(wavParts.map((part) => part.pcm));
+		return {
+			bytes: wrapPcmAsWav(
+				mergedPcm,
+				firstWav.sampleRate,
+				firstWav.numChannels,
+				firstWav.bitsPerSample,
+			),
+			contentType: "audio/wav",
+		};
+	}
+
+	return {
+		bytes: concatUint8Arrays(decoded.map((item) => item.bytes)),
+		contentType: firstMime.includes("wav") ? "audio/wav" : firstMime,
+	};
+}
+
 async function handleFishSpeech(
 	text: string,
 	refId: string,
@@ -498,14 +684,39 @@ async function handleGeminiSpeech(
 
 	let upstream: Response | null = null;
 	for (let attempt = 0; attempt < 2; attempt++) {
-		upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
-			method: "POST",
-			headers: {
-				"x-goog-api-key": apiKey,
-				"Content-Type": "application/json",
-			},
-			body: upstreamPayload,
-		});
+		try {
+			upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+				method: "POST",
+				headers: {
+					"x-goog-api-key": apiKey,
+					"Content-Type": "application/json",
+				},
+				body: upstreamPayload,
+				signal: AbortSignal.timeout(GEMINI_TTS_TIMEOUT_MS),
+			});
+		} catch (error) {
+			const isTimeout = error instanceof DOMException && error.name === "TimeoutError";
+			console.error(
+				JSON.stringify({
+					message: "gemini tts exception",
+					voiceName,
+					timeout: isTimeout,
+				}),
+			);
+			if (attempt === 1) {
+				return jsonResponse(
+					{
+						code: isTimeout ? "gemini_timeout" : "gemini_upstream_error",
+						error: isTimeout
+							? "Gemini TTS 响应超时，已自动切换备用音色"
+							: "Gemini TTS 网络异常，已自动切换备用音色",
+					},
+					corsHeaders,
+					isTimeout ? 504 : 502,
+				);
+			}
+			continue;
+		}
 		if (upstream.ok || upstream.status < 500) {
 			break;
 		}
@@ -513,14 +724,26 @@ async function handleGeminiSpeech(
 
 	if (!upstream || !upstream.ok) {
 		const status = upstream?.status ?? 502;
-		const detail = upstream ? (await upstream.text()).slice(0, 300) : "Upstream failed";
+		const detail = upstream ? (await upstream.text()).slice(0, 400) : "Upstream failed";
 		console.error(JSON.stringify({ message: "gemini tts failed", status, voiceName }));
+		if (status === 429) {
+			const isDailyQuota = /per day|free tier|daily quota|rpd/i.test(detail);
+			return jsonResponse(
+				{
+					code: isDailyQuota ? "gemini_daily_quota" : "gemini_rate_limited",
+					error: isDailyQuota
+						? "Gemini 免费额度已用完（10次/日），已自动切换备用真人音色"
+						: "Gemini TTS 请求过于频繁，请稍后重试",
+					detail,
+				},
+				corsHeaders,
+				429,
+			);
+		}
 		return jsonResponse(
 			{
-				error:
-					status === 429
-						? "Gemini TTS 请求过于频繁，请稍后重试"
-						: `Gemini TTS 合成失败 (HTTP ${status})`,
+				code: "gemini_upstream_error",
+				error: `Gemini TTS 合成失败 (HTTP ${status})`,
 				detail,
 			},
 			corsHeaders,
@@ -529,31 +752,35 @@ async function handleGeminiSpeech(
 	}
 
 	const result = await upstream.json<GeminiInteractionResponse>();
-	let audioB64 = "";
-	let mimeType = "audio/wav";
+	const chunks: Array<GeminiAudioChunk> = [];
 	for (const step of result.steps ?? []) {
 		if (step.type !== "model_output") {
 			continue;
 		}
 		for (const item of step.content ?? []) {
 			if (item.type === "audio" && item.data) {
-				audioB64 = item.data;
-				if (item.mime_type) {
-					mimeType = item.mime_type;
-				}
+				chunks.push({
+					data: item.data,
+					mimeType: item.mime_type,
+				});
 			}
 		}
 	}
 
-	if (!audioB64) {
+	if (chunks.length === 0) {
 		return jsonResponse({ error: "Gemini TTS returned empty audio" }, corsHeaders, 502);
 	}
 
-	return new Response(base64ToUint8Array(audioB64), {
+	const assembled = assembleGeminiAudio(chunks);
+	if (assembled.bytes.length === 0) {
+		return jsonResponse({ error: "Gemini TTS returned empty audio" }, corsHeaders, 502);
+	}
+
+	return new Response(assembled.bytes, {
 		status: 200,
 		headers: {
 			...corsHeaders,
-			"Content-Type": mimeType,
+			"Content-Type": assembled.contentType,
 			"Cache-Control": "public, max-age=86400",
 		},
 	});

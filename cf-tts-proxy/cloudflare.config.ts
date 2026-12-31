@@ -19,7 +19,7 @@ export default defineConfig({
 			GEMINI_TTS_MODEL: bindings.text("gemini-3.8-flash-lite-tts"),
 			GEMINI_TEXT_MODEL: bindings.text("gemini-3.5-flash-lite"),
 			ALLOWED_ORIGINS: bindings.text(
-				"https://xiaoren618.github.io,https://moyun-audio.sy169856982.workers.dev,https://localhost,capacitor://localhost",
+				"https://xiaoren618.github.io,https://moyun-audio.sy169856982.workers.dev,https://localhost,capacitor://localhost,moyun://app",
 			),
 			APP_ACCESS_TOKEN: bindings.text(""),
 		},

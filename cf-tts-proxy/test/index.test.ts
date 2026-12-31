@@ -1,5 +1,6 @@
 import { exports } from "cloudflare:workers";
 import { expect, it } from "vite-plus/test";
+import { assembleGeminiAudio } from "../src/index";
 
 interface HealthResponse {
 	ok: boolean;
@@ -135,4 +136,67 @@ it("validates /v1/ai/assist mode and missing Gemini key", async () => {
 		body: JSON.stringify({ mode: "summary", text: "道可道，非常道。" }),
 	});
 	expect(missingKey.status).toBe(401);
+});
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let bin = "";
+	for (let i = 0; i < bytes.length; i++) {
+		bin += String.fromCharCode(bytes[i]);
+	}
+	return btoa(bin);
+}
+
+function buildTestWav(pcmLength: number, sampleRate = 24_000): Uint8Array {
+	const out = new Uint8Array(44 + pcmLength);
+	const view = new DataView(out.buffer);
+	const writeStr = (pos: number, value: string) => {
+		for (let i = 0; i < value.length; i++) {
+			out[pos + i] = value.charCodeAt(i);
+		}
+	};
+	writeStr(0, "RIFF");
+	view.setUint32(4, 36 + pcmLength, true);
+	writeStr(8, "WAVE");
+	writeStr(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, sampleRate * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	writeStr(36, "data");
+	view.setUint32(40, pcmLength, true);
+	out.fill(0x22, 44);
+	return out;
+}
+
+it("allows moyun://app origin and assembles PCM/multi-WAV Gemini audio chunks", async () => {
+	const iosOrigin = await exports.default.fetch("https://example.com/v1/audio/speech", {
+		method: "OPTIONS",
+		headers: { Origin: "moyun://app" },
+	});
+	expect(iosOrigin.status).toBe(204);
+	expect(iosOrigin.headers.get("Access-Control-Allow-Origin")).toBe("moyun://app");
+
+	const rawPcm = new Uint8Array([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+	const wrapped = assembleGeminiAudio([
+		{ data: bytesToBase64(rawPcm), mimeType: "audio/L16;rate=24000" },
+	]);
+	expect(wrapped.contentType).toBe("audio/wav");
+	expect(wrapped.bytes.length).toBe(44 + rawPcm.length);
+	expect(String.fromCharCode(...wrapped.bytes.slice(0, 4))).toBe("RIFF");
+	const wavView = new DataView(wrapped.bytes.buffer);
+	expect(wavView.getUint32(24, true)).toBe(24_000);
+
+	const wav1 = buildTestWav(16, 24_000);
+	const wav2 = buildTestWav(24, 24_000);
+	const merged = assembleGeminiAudio([
+		{ data: bytesToBase64(wav1), mimeType: "audio/wav" },
+		{ data: bytesToBase64(wav2), mimeType: "audio/wav" },
+	]);
+	expect(merged.contentType).toBe("audio/wav");
+	expect(merged.bytes.length).toBe(44 + 16 + 24);
+	const mergedView = new DataView(merged.bytes.buffer);
+	expect(mergedView.getUint32(40, true)).toBe(40);
 });

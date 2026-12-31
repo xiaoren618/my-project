@@ -1,0 +1,51 @@
+name: MoYunAudio
+options:
+  bundleIdPrefix: com.moyun
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    PRODUCT_NAME: MoYunAudio
+    PRODUCT_BUNDLE_IDENTIFIER: com.moyun.audio
+    MARKETING_VERSION: "1.22.0"
+    CURRENT_PROJECT_VERSION: "22"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MACCATALYST: NO
+    INFOPLIST_FILE: Info.plist
+    CODE_SIGN_ENTITLEMENTS: MoYunAudio.entitlements
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    ASSETCATALOG_COMPILER_APPICON_NAME: ""
+    ENABLE_BITCODE: NO
+    SWIFT_EMIT_LOC_STRINGS: YES
+targets:
+  MoYunAudio:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+      - path: WebApp
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        INFOPLIST_FILE: Info.plist
+        CODE_SIGN_ENTITLEMENTS: MoYunAudio.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: com.moyun.audio
+    dependencies:
+      - sdk: CarPlay.framework
+      - sdk: MediaPlayer.framework
+      - sdk: AVFoundation.framework
+      - sdk: WebKit.framework
+schemes:
+  MoYunAudio:
+    build:
+      targets:
+        MoYunAudio: all
+    run:
+      config: Debug
+    archive:
+      config: Release
