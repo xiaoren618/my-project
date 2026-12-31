@@ -51,15 +51,18 @@ printf '同步完成。\n'
 # 2. 检查完整版 Xcode
 printf '\n[2/3] 正在检查完整版 Xcode ...\n'
 if [[ ! -d "/Applications/Xcode.app" ]]; then
-  printf '当前未检测到 /Applications/Xcode.app（仅有 Command Line Tools）。\n'
-  printf '提示：Xcode 免费，可直接在 Mac App Store 下载安装。\n'
-  printf '是否现在打开 Mac App Store 的 Xcode 下载页面？[Y/n]: '
-  IFS= read -r OPEN_STORE
-  OPEN_STORE="$(trim_input "${OPEN_STORE:-Y}")"
-  if [[ "$OPEN_STORE" != "n" && "$OPEN_STORE" != "N" ]]; then
-    open "macappstore://apps.apple.com/app/id497799835"
+  MACOS_VER="$(sw_vers -productVersion 2>/dev/null || echo '未知')"
+  printf '当前未检测到 /Applications/Xcode.app（仅有 Command Line Tools，macOS %s）。\n' "$MACOS_VER"
+  printf '提示：Mac App Store 最新版 Xcode 要求更高系统版本；可免升级直接从 Apple 官网下载兼容历史版（普通免费 Apple ID 即可登录）：\n'
+  printf '  • Xcode 26.0（最低要求 macOS 15.6，兼容 iOS 26 真机）\n'
+  printf '  • Xcode 16.4（最低要求 macOS 15.3，兼容 iOS 18 及以下）\n'
+  printf '是否现在用浏览器打开 Apple 官方下载页？[Y/n]: '
+  IFS= read -r OPEN_URL
+  OPEN_URL="$(trim_input "${OPEN_URL:-Y}")"
+  if [[ "$OPEN_URL" != "n" && "$OPEN_URL" != "N" ]]; then
+    open "https://developer.apple.com/download/all/?q=Xcode"
   fi
-  printf '\n安装完成 Xcode 后，再次运行本脚本即可一键打开工程。\n'
+  printf '\n下载 .xip 并解压拖入「应用程序」后，再次运行本脚本即可一键打开工程。\n'
   exit 0
 fi
 
