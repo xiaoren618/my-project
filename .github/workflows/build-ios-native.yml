@@ -22,10 +22,8 @@ permissions:
   contents: read
 
 jobs:
-  build-ios-native:
-    runs-on: macos-latest
-    env:
-      HAS_SIGNING_SECRETS: ${{ secrets.IOS_CERT_P12_BASE64 != '' && secrets.IOS_CERT_PASSWORD != '' && secrets.IOS_PROVISION_PROFILE_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
+  build-ios-free-targets:
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -37,116 +35,51 @@ jobs:
           cp index.html styles.css app.js epub.js manifest.json icon.svg icon-192.png icon-512.png ios/MoYunAudio/WebApp/
           cp -R src ios/MoYunAudio/WebApp/
 
-      - name: Install XcodeGen
-        run: |
-          if ! command -v xcodegen >/dev/null 2>&1; then
-            brew install xcodegen
-          fi
-          xcodegen --version
-
-      - name: Generate Xcode project
+      - name: Ensure Xcode project exists
         working-directory: ios/MoYunAudio
-        run: xcodegen generate
+        run: |
+          if [[ ! -d MoYunAudio.xcodeproj ]]; then
+            if ! command -v xcodegen >/dev/null 2>&1; then
+              brew install xcodegen
+            fi
+            xcodegen generate
+          fi
 
-      - name: Build iOS Simulator app (Swift + CarPlay verification)
+      - name: Build Free USB Sideload target (MoYunAudio)
         working-directory: ios/MoYunAudio
         run: |
           set -o pipefail
           xcodebuild \
             -project MoYunAudio.xcodeproj \
             -scheme MoYunAudio \
-            -configuration Release \
+            -configuration Debug \
             -sdk iphonesimulator \
-            -derivedDataPath build/sim \
+            -derivedDataPath build/free \
+            CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Build CarPlay Simulator target (MoYunAudioCarPlaySim)
+        working-directory: ios/MoYunAudio
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MoYunAudio.xcodeproj \
+            -scheme MoYunAudioCarPlaySim \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -derivedDataPath build/carplaysim \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_ENTITLEMENTS="" \
             clean build
 
-      - name: Package Simulator app artifact
+      - name: Package CarPlay Simulator app artifact
         run: |
           mkdir -p dist-ios
-          cp -R ios/MoYunAudio/build/sim/Build/Products/Release-iphonesimulator/MoYunAudio.app dist-ios/
+          cp -R ios/MoYunAudio/build/carplaysim/Build/Products/Debug-iphonesimulator/MoYunAudioCarPlaySim.app dist-ios/
 
-      - name: Upload Simulator App Artifact
+      - name: Upload CarPlay Simulator App Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MoYunAudio-Simulator-App
-          path: dist-ios/MoYunAudio.app
-          retention-days: 14
-
-      - name: Build and sign IPA (when Apple Developer secrets are configured)
-        if: env.HAS_SIGNING_SECRETS == 'true'
-        env:
-          IOS_CERT_P12_BASE64: ${{ secrets.IOS_CERT_P12_BASE64 }}
-          IOS_CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
-          IOS_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISION_PROFILE_BASE64 }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          set -euo pipefail
-          SIGN_DIR="$(mktemp -d)"
-          chmod 700 "$SIGN_DIR"
-          trap 'rm -rf "$SIGN_DIR"; security delete-keychain "$SIGN_DIR/build.keychain-db" >/dev/null 2>&1 || true' EXIT
-
-          KEYCHAIN_PATH="$SIGN_DIR/build.keychain-db"
-          KEYCHAIN_PASS="$(uuidgen)"
-          CERT_PATH="$SIGN_DIR/cert.p12"
-          PROFILE_PATH="$SIGN_DIR/profile.mobileprovision"
-
-          printf '%s' "$IOS_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
-          printf '%s' "$IOS_PROVISION_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
-          chmod 600 "$CERT_PATH" "$PROFILE_PATH"
-
-          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-          security import "$CERT_PATH" -P "$IOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
-
-          PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print :UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
-          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
-          cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
-
-          cat > "$SIGN_DIR/ExportOptions.plist" <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key>
-            <string>ad-hoc</string>
-            <key>teamID</key>
-            <string>${APPLE_TEAM_ID}</string>
-            <key>signingStyle</key>
-            <string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict>
-              <key>com.moyun.audio</key>
-              <string>${PROFILE_UUID}</string>
-            </dict>
-          </dict>
-          </plist>
-          EOF
-
-          xcodebuild \
-            -project ios/MoYunAudio/MoYunAudio.xcodeproj \
-            -scheme MoYunAudio \
-            -configuration Release \
-            -sdk iphoneos \
-            -archivePath "$SIGN_DIR/MoYunAudio.xcarchive" \
-            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-            CODE_SIGN_STYLE=Manual \
-            PROVISIONING_PROFILE="$PROFILE_UUID" \
-            archive
-
-          xcodebuild \
-            -exportArchive \
-            -archivePath "$SIGN_DIR/MoYunAudio.xcarchive" \
-            -exportOptionsPlist "$SIGN_DIR/ExportOptions.plist" \
-            -exportPath dist-ios-ipa
-
-      - name: Upload Signed IPA Artifact
-        if: env.HAS_SIGNING_SECRETS == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: MoYunAudio-Signed-IPA
-          path: dist-ios-ipa/*.ipa
+          name: MoYunAudio-CarPlaySim-App
+          path: dist-ios/MoYunAudioCarPlaySim.app
           retention-days: 14

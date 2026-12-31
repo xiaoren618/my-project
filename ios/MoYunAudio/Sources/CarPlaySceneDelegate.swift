@@ -1,3 +1,4 @@
+#if ENABLE_CARPLAY
 import CarPlay
 import Foundation
 import UIKit
@@ -154,3 +155,4 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 }
+#endif

@@ -1,4 +1,6 @@
+#if ENABLE_CARPLAY
 import CarPlay
+#endif
 import UIKit
 
 @main
@@ -17,6 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
+        #if ENABLE_CARPLAY
         if connectingSceneSession.role == .carTemplateApplication {
             let config = UISceneConfiguration(
                 name: "CarPlay Configuration",
@@ -25,6 +28,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             config.delegateClass = CarPlaySceneDelegate.self
             return config
         }
+        #endif
 
         let config = UISceneConfiguration(
             name: "Default Configuration",
