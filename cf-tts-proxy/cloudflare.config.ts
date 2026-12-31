@@ -15,7 +15,7 @@ export default defineConfig({
 		env: {
 			FISH_API_KEY: bindings.secret(),
 			GEMINI_API_KEY: bindings.secret(),
-			FISH_MODEL: bindings.text("s3-pro-free"),
+			FISH_MODEL: bindings.text("s2.1-pro-free"),
 			GEMINI_TTS_MODEL: bindings.text("gemini-3.8-flash-lite-tts"),
 		},
 	},

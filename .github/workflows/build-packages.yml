@@ -9,6 +9,10 @@ permissions:
   contents: write
   packages: write
 
+concurrency:
+  group: "build-packages"
+  cancel-in-progress: true
+
 jobs:
   publish-github-package:
     runs-on: ubuntu-latest

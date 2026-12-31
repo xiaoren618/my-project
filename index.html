@@ -124,11 +124,7 @@
 
           <!-- TTS Text Reader Container -->
           <article class="reader-content" id="reader-content" tabindex="0"></article>
-          <div class="chapter-nav-bar" id="chapter-nav-bar">
-            <button class="ghost-btn" id="btn-reader-prev-ch" type="button">← 上一章</button>
-            <span class="chapter-nav-indicator" id="reader-chapter-indicator">第 1 / 1 章</span>
-            <button class="primary-btn" id="btn-reader-next-ch" type="button">下一章 →</button>
-          </div>
+          <div class="reader-scroll-sentinel" id="reader-scroll-sentinel" aria-live="polite"></div>
 
           <!-- Audio Book Visual Stage (for MP3/M4A/M4B) -->
           <div class="audio-stage" id="audio-stage" hidden>

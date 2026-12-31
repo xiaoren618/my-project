@@ -24,9 +24,11 @@ it("handles CORS preflight cleanly", async () => {
 	});
 	expect(response.status).toBe(204);
 	expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*");
+	expect(response.headers.get("Access-Control-Expose-Headers")).toContain("X-TTS-Client-Speed");
+	expect(response.headers.get("Access-Control-Expose-Headers")).toContain("X-Fish-Model");
 });
 
-it("validates voice prefix and missing keys cleanly", async () => {
+it("validates voice prefix, invalid refId, and missing keys cleanly", async () => {
 	const badVoice = await exports.default.fetch("https://example.com/v1/audio/speech", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -34,10 +36,22 @@ it("validates voice prefix and missing keys cleanly", async () => {
 	});
 	expect(badVoice.status).toBe(400);
 
+	const badFishRef = await exports.default.fetch("https://example.com/v1/audio/speech", {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ input: "测试", voice: "fish:bad!" }),
+	});
+	expect(badFishRef.status).toBe(400);
+
 	const missingFish = await exports.default.fetch("https://example.com/v1/audio/speech", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ input: "测试", voice: "fish:7f92f8afb8ec43bf81429cc1c9199cb1" }),
+		body: JSON.stringify({
+			input: "测试",
+			voice: "fish:7f92f8afb8ec43bf81429cc1c9199cb1",
+			fish_model: "s2.1-pro-free",
+			speed: 1.5,
+		}),
 	});
 	expect(missingFish.status).toBe(401);
 

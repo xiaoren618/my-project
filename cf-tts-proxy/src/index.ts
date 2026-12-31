@@ -4,7 +4,11 @@ const CORS_HEADERS: Record<string, string> = {
 	"Access-Control-Allow-Origin": "*",
 	"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 	"Access-Control-Allow-Headers": "Content-Type, Authorization, X-Fish-Api-Key, X-Gemini-Api-Key",
+	"Access-Control-Expose-Headers": "X-TTS-Client-Speed, X-Fish-Model",
 };
+
+const ALLOWED_FISH_FREE_MODELS = new Set(["s3-pro-free", "s2.1-pro-free"]);
+const FISH_UPSTREAM_TIMEOUT_MS = 45_000;
 
 const GEMINI_PREBUILT_VOICES = new Set([
 	"Zephyr",
@@ -44,8 +48,17 @@ interface SpeechPayload {
 	text?: string;
 	voice?: string;
 	speed?: number | string;
+	fish_model?: string;
 	fish_api_key?: string;
 	gemini_api_key?: string;
+}
+
+interface FishTtsRequestPayload {
+	text: string;
+	reference_id: string;
+	format: "mp3";
+	mp3_bitrate: 128;
+	prosody?: { speed: number };
 }
 
 interface GeminiStepContent {
@@ -131,49 +144,118 @@ async function handleFishSpeech(
 		);
 	}
 
-	const payload = JSON.stringify({
+	const configuredModel = (env.FISH_MODEL || "s2.1-pro-free").trim();
+	const requestedModel = (body.fish_model || "").trim();
+	const primaryModel =
+		requestedModel && ALLOWED_FISH_FREE_MODELS.has(requestedModel)
+			? requestedModel
+			: configuredModel;
+	const isFreeModel = primaryModel.endsWith("-free");
+	const needsClientSpeed = Math.abs(speed - 1.0) > 0.01;
+
+	const payloadObj: FishTtsRequestPayload = {
 		text,
 		reference_id: refId,
 		format: "mp3",
-		prosody: { speed },
-	});
+		mp3_bitrate: 128,
+	};
+	if (!isFreeModel && needsClientSpeed) {
+		payloadObj.prosody = { speed };
+	}
+	const payload = JSON.stringify(payloadObj);
+
+	const modelsToTry = [primaryModel];
+	if (isFreeModel) {
+		const fallbackModel = primaryModel === "s3-pro-free" ? "s2.1-pro-free" : "s3-pro-free";
+		modelsToTry.push(fallbackModel);
+	}
 
 	let lastStatus = 502;
 	let lastDetail = "";
-	for (let attempt = 0; attempt < 2; attempt++) {
-		const upstream = await fetch("https://api.fish.audio/v1/tts", {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
-				model: env.FISH_MODEL || "s3-pro-free",
-			},
-			body: payload,
-		});
-		if (upstream.ok && upstream.body) {
-			return new Response(upstream.body, {
-				status: 200,
+	let lastRetryAfter = "";
+
+	for (const modelName of modelsToTry) {
+		try {
+			const upstream = await fetch("https://api.fish.audio/v1/tts", {
+				method: "POST",
 				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+					model: modelName,
+				},
+				body: payload,
+				signal: AbortSignal.timeout(FISH_UPSTREAM_TIMEOUT_MS),
+			});
+			if (upstream.ok && upstream.body) {
+				const respHeaders: Record<string, string> = {
 					...CORS_HEADERS,
 					"Content-Type": "audio/mpeg",
 					"Cache-Control": "public, max-age=86400",
-				},
-			});
-		}
-		lastStatus = upstream.status;
-		lastDetail = (await upstream.text()).slice(0, 300);
-		if (lastStatus < 500) {
-			break;
+					"X-Fish-Model": modelName,
+				};
+				if (isFreeModel && needsClientSpeed) {
+					respHeaders["X-TTS-Client-Speed"] = "1";
+				}
+				return new Response(upstream.body, {
+					status: 200,
+					headers: respHeaders,
+				});
+			}
+
+			lastStatus = upstream.status;
+			lastRetryAfter = upstream.headers.get("Retry-After") || "";
+			lastDetail = (await upstream.text()).slice(0, 300);
+			console.error(
+				JSON.stringify({
+					message: "fish tts failed",
+					status: lastStatus,
+					model: modelName,
+					refId,
+					retryAfter: lastRetryAfter || undefined,
+				}),
+			);
+
+			if (lastStatus === 400 || lastStatus === 401 || lastStatus === 402 || lastStatus === 403) {
+				break;
+			}
+			// 429 or 5xx: fall through to try the alternate free model
+		} catch (error) {
+			const isTimeout = error instanceof DOMException && error.name === "TimeoutError";
+			lastStatus = isTimeout ? 504 : 502;
+			lastDetail = isTimeout
+				? `Model ${modelName} timed out after ${FISH_UPSTREAM_TIMEOUT_MS}ms`
+				: String(error).slice(0, 200);
+			console.error(
+				JSON.stringify({
+					message: "fish tts exception",
+					status: lastStatus,
+					model: modelName,
+					refId,
+					timeout: isTimeout,
+				}),
+			);
 		}
 	}
 
-	console.error(JSON.stringify({ message: "fish tts failed", status: lastStatus, refId }));
+	let errorMessage = `Fish Audio 合成失败 (HTTP ${lastStatus})`;
+	if (lastStatus === 401 || lastStatus === 403) {
+		errorMessage = "Fish Audio API Key 无效或缺少 TTS 权限";
+	} else if (lastStatus === 402) {
+		errorMessage = "Fish Audio 额度不足，请切换其他通道";
+	} else if (lastStatus === 429) {
+		errorMessage = lastRetryAfter
+			? `Fish Audio 免费通道限流，请约 ${lastRetryAfter} 秒后重试`
+			: "Fish Audio 免费通道限流，请稍后重试或切换 Gemini/晓晓";
+	} else if (lastStatus === 504) {
+		errorMessage = "Fish Audio 免费通道排队超时，可重试或切换 Gemini/晓晓";
+	}
+
 	return jsonResponse(
 		{
-			error: `Fish Audio 合成失败 (HTTP ${lastStatus})`,
+			error: errorMessage,
 			detail: lastDetail,
 		},
-		lastStatus >= 500 ? 502 : lastStatus,
+		lastStatus >= 500 && lastStatus !== 504 ? 502 : lastStatus,
 	);
 }
 
