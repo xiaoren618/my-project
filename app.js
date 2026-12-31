@@ -1377,17 +1377,18 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
         clearTimeout(timer);
         if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
         if (resp.status === 401) {
-          let code = 'MISSING_FISH_KEY';
-          let userMessage = '';
+          let code = '';
+          let userMessage = 'HTTP 401';
           try {
             const payload = await resp.json();
-            if (payload?.error === 'missing_gemini_key') code = 'MISSING_GEMINI_KEY';
-            userMessage = payload?.message || payload?.error || '';
+            if (payload?.error === 'missing_fish_key') code = 'MISSING_FISH_KEY';
+            else if (payload?.error === 'missing_gemini_key') code = 'MISSING_GEMINI_KEY';
+            userMessage = payload?.message || payload?.error || userMessage;
           } catch (_) {}
-          const err = new Error(code);
-          err.code = code;
+          const err = new Error(code || 'HTTP 401');
+          if (code) err.code = code;
           err.status = 401;
-          if (userMessage) err.userMessage = userMessage;
+          err.userMessage = userMessage;
           throw err;
         }
         if (!resp.ok) {
@@ -1435,6 +1436,7 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
           err?.code === 'MISSING_FISH_KEY' ||
           err?.code === 'MISSING_GEMINI_KEY' ||
           err?.status === 400 ||
+          err?.status === 401 ||
           err?.status === 402 ||
           err?.status === 403 ||
           attempt === maxAttempts - 1
@@ -2687,7 +2689,7 @@ async function init() {
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=19').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=20').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
