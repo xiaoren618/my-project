@@ -2,9 +2,10 @@
   "name": "moyun-audiobook-app",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "墨韵听书 — iOS & macOS 跨端有声书与 TTS 听书 Web App (PWA)",
   "scripts": {
     "dev": "python3 -m http.server 4173",
-    "test": "node -e \"const fs=require('fs'); ['index.html','styles.css','app.js','manifest.json','sw.js','icon.svg'].forEach(f=>{if(!fs.existsSync(f)) throw new Error('Missing '+f)}); JSON.parse(fs.readFileSync('manifest.json','utf8')); console.log('All app assets and manifest verified.');\""
+    "test": "node -e \"import('node:fs').then(fs=>{['index.html','styles.css','app.js','epub.js','src/zip.js','src/parser.js','src/epub.js','src/db.js','src/sync.js','src/audio-fx.js','manifest.json','sw.js','icon.svg'].forEach(f=>{if(!fs.existsSync(f)) throw new Error('Missing '+f)}); JSON.parse(fs.readFileSync('manifest.json','utf8')); console.log('All app assets and manifest verified.');})\" && node --test tests/*.test.mjs"
   }
 }

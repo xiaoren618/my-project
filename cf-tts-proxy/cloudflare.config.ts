@@ -17,6 +17,11 @@ export default defineConfig({
 			GEMINI_API_KEY: bindings.secret(),
 			FISH_MODEL: bindings.text("s2.1-pro-free"),
 			GEMINI_TTS_MODEL: bindings.text("gemini-3.8-flash-lite-tts"),
+			GEMINI_TEXT_MODEL: bindings.text("gemini-3.5-flash-lite"),
+			ALLOWED_ORIGINS: bindings.text(
+				"https://xiaoren618.github.io,https://moyun-audio.sy169856982.workers.dev,https://localhost,capacitor://localhost",
+			),
+			APP_ACCESS_TOKEN: bindings.text(""),
 		},
 	},
 });

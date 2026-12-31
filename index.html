@@ -53,6 +53,9 @@
           <button class="theme-btn" data-theme-choice="dark" title="静谧深色"><span class="theme-dot" style="background:#181b20"></span><span class="theme-name">深色</span></button>
         </div>
         <button class="ghost-btn" id="btn-install-app" hidden title="安装到手机/电脑桌面">安装应用</button>
+        <button class="icon-btn" id="btn-open-settings" aria-label="设置与同步" title="设置与同步">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
         <button class="primary-btn" id="btn-open-import">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
           <span>导入书籍</span>
@@ -70,6 +73,10 @@
         <div class="panel-header">
           <h2>我的书架</h2>
           <span class="badge" id="library-count">0 本</span>
+        </div>
+
+        <div class="library-search-wrap">
+          <input type="search" id="book-search-input" class="library-search-input" placeholder="搜索书名 / 作者" aria-label="搜索书架" />
         </div>
 
         <div class="library-filters">
@@ -111,10 +118,22 @@
             </div>
             <h1 class="chapter-title" id="active-chapter-title">章节标题</h1>
             <div class="chapter-toolbar">
-              <button class="ghost-btn" id="btn-add-bookmark" title="添加书签">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-                <span>添加书签</span>
-              </button>
+              <div class="chapter-toolbar-left">
+                <button class="ghost-btn" id="btn-add-bookmark" title="添加书签">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                  <span>书签</span>
+                </button>
+                <button class="ghost-btn" id="btn-cache-chapter" type="button" title="离线缓存当前章节语音">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  <span id="cache-chapter-label">缓存本章</span>
+                </button>
+                <button class="ghost-btn" id="btn-export-chapter" type="button" title="导出当前章节 WAV 音频">
+                  <span>导出音频</span>
+                </button>
+                <button class="ghost-btn" id="btn-ai-assist" type="button" title="AI 章节摘要与前情回顾">
+                  <span>AI 伴读</span>
+                </button>
+              </div>
               <div class="font-controls" id="font-controls">
                 <button class="ghost-btn" id="btn-font-dec" title="减小字号">A-</button>
                 <button class="ghost-btn" id="btn-font-inc" title="增大字号">A+</button>
@@ -198,11 +217,12 @@
         </section>
       </main>
 
-      <!-- Right Sidebar: Chapters & Bookmarks & Settings -->
-      <aside class="sidebar-right" id="sidebar-right" aria-label="目录与书签">
+      <!-- Right Sidebar: Chapters, Bookmarks & Search -->
+      <aside class="sidebar-right" id="sidebar-right" aria-label="目录、书签与搜索">
         <div class="drawer-tabs">
-          <button class="drawer-tab active" data-tab="chapters">章节目录</button>
-          <button class="drawer-tab" data-tab="bookmarks">书签笔记</button>
+          <button class="drawer-tab active" data-tab="chapters">目录</button>
+          <button class="drawer-tab" data-tab="bookmarks">笔记</button>
+          <button class="drawer-tab" data-tab="search">搜索</button>
         </div>
 
         <div class="drawer-panel active" id="panel-chapters">
@@ -210,7 +230,17 @@
         </div>
 
         <div class="drawer-panel" id="panel-bookmarks">
+          <div class="panel-action-row">
+            <button class="ghost-btn full-width" id="btn-export-notes" type="button">导出笔记 (.md)</button>
+          </div>
           <ul class="bookmark-list" id="bookmark-list"></ul>
+        </div>
+
+        <div class="drawer-panel" id="panel-search">
+          <div class="search-panel-bar">
+            <input type="search" id="book-fulltext-input" class="text-input" placeholder="搜索全书内容…" aria-label="搜索全书内容" />
+          </div>
+          <ul class="search-result-list" id="search-result-list"></ul>
         </div>
       </aside>
     </div>
@@ -232,8 +262,8 @@
           <div class="drop-zone" id="drop-zone">
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <p>拖拽文件到这里，或点击选择文件</p>
-            <span class="drop-hint">支持 .epub / .txt / .md 电子书（自动分章），或 .mp3 / .m4a / .m4b / .wav 音频（可多选合集）</span>
-            <input type="file" id="file-input" multiple accept=".epub,application/epub+zip,.txt,.md,.mp3,.m4a,.m4b,.wav,.ogg,audio/*,text/plain,text/markdown" hidden />
+            <span class="drop-hint">支持 .epub / .docx / .pdf / .txt(UTF-8/GBK) / .md，或 .mp3 / .m4a / .m4b(含章节) / .wav</span>
+            <input type="file" id="file-input" multiple accept=".epub,application/epub+zip,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.pdf,application/pdf,.txt,.md,.mp3,.m4a,.m4b,.wav,.ogg,audio/*,text/plain,text/markdown" hidden />
           </div>
 
           <div class="divider-text"><span>Z-Library 账号导入</span></div>
@@ -348,6 +378,143 @@
           <div class="modal-actions" style="display:flex;gap:8px;margin-top:12px;justify-content:flex-end;">
             <button class="ghost-btn" id="btn-clear-fish-key" type="button">清除</button>
             <button class="primary-btn" id="btn-save-fish-key" type="button">保存并使用</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Back to Active Sentence Floating Pill -->
+    <button class="jump-current-btn" id="btn-jump-current" type="button" hidden>回到当前句</button>
+
+    <!-- Selection Floating Toolbar -->
+    <div class="selection-toolbar" id="selection-toolbar" hidden>
+      <button type="button" id="btn-sel-highlight">划线笔记</button>
+      <button type="button" id="btn-sel-define">AI 释义</button>
+    </div>
+
+    <!-- AI Assist Modal -->
+    <div class="modal-overlay" id="ai-assist-modal" hidden role="dialog" aria-modal="true" aria-labelledby="ai-assist-title">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="ai-assist-title">AI 伴读</h2>
+          <button class="icon-btn" id="btn-close-ai-assist" aria-label="关闭">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body space-stack">
+          <div class="ai-mode-row">
+            <button class="ghost-btn" id="btn-ai-summary" type="button">本章摘要</button>
+            <button class="ghost-btn" id="btn-ai-recap" type="button">前情回顾</button>
+          </div>
+          <div class="ai-output-box" id="ai-output-box">选择上方功能开始分析</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Settings & Sync Modal -->
+    <div class="modal-overlay" id="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <div class="modal-card modal-lg">
+        <div class="modal-header">
+          <h2 id="settings-modal-title">设置与同步</h2>
+          <button class="icon-btn" id="btn-close-settings" aria-label="关闭">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="settings-tabs">
+          <button class="settings-tab active" data-stab="sync" type="button">同步备份</button>
+          <button class="settings-tab" data-stab="cleanup" type="button">朗读净化</button>
+          <button class="settings-tab" data-stab="audio" type="button">音频离线</button>
+          <button class="settings-tab" data-stab="security" type="button">口令密钥</button>
+        </div>
+        <div class="modal-body">
+          <!-- Tab: Sync & Backup -->
+          <div class="settings-pane active" id="spane-sync">
+            <div class="settings-section">
+              <div class="section-title-row">
+                <strong>本地 JSON 备份</strong>
+                <span class="info-tip" title="导出书架正文、进度与划线笔记（不含 API Key 与密码）">i</span>
+              </div>
+              <div class="modal-actions-row">
+                <button class="primary-btn" id="btn-export-backup" type="button">导出备份</button>
+                <button class="ghost-btn" id="btn-import-backup" type="button">恢复备份</button>
+                <input type="file" id="backup-file-input" accept=".json,application/json" hidden />
+              </div>
+            </div>
+            <div class="divider-text"><span>WebDAV 同步</span></div>
+            <div class="paste-form">
+              <input type="url" id="webdav-url" class="text-input" placeholder="https://dav.example.com/moyun-backup.json" autocomplete="off" />
+              <div class="zlib-credentials-row">
+                <input type="text" id="webdav-user" class="text-input" placeholder="账号" autocomplete="off" />
+                <input type="password" id="webdav-pass" class="text-input" placeholder="密码 / 应用密码" autocomplete="off" />
+              </div>
+              <div class="modal-actions-row">
+                <button class="ghost-btn" id="btn-webdav-save" type="button">保存配置</button>
+                <button class="primary-btn" id="btn-webdav-push" type="button">上传同步</button>
+                <button class="ghost-btn" id="btn-webdav-pull" type="button">拉取合并</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab: TTS Cleanup Rules -->
+          <div class="settings-pane" id="spane-cleanup">
+            <div class="settings-section">
+              <div class="section-title-row">
+                <strong>自动过滤</strong>
+                <span class="info-tip" title="仅作用于朗读语音，不改动页面显示的原文">i</span>
+              </div>
+              <label class="toggle-row"><span>跳过网址链接</span><input type="checkbox" id="chk-skip-urls" /></label>
+              <label class="toggle-row"><span>跳过脚注标记（[1] / 注）</span><input type="checkbox" id="chk-skip-footnotes" /></label>
+              <label class="toggle-row"><span>跳过装饰分割符</span><input type="checkbox" id="chk-skip-decorators" /></label>
+            </div>
+            <div class="divider-text"><span>自定义发音替换</span></div>
+            <div class="cleanup-add-row">
+              <input type="text" id="rule-pattern" class="text-input" placeholder="匹配词或正则" />
+              <input type="text" id="rule-replacement" class="text-input" placeholder="替换为" />
+              <label class="inline-check"><input type="checkbox" id="rule-is-regex" />正则</label>
+              <button class="primary-btn" id="btn-add-rule" type="button">添加</button>
+            </div>
+            <ul class="cleanup-rule-list" id="cleanup-rule-list"></ul>
+          </div>
+
+          <!-- Tab: Audio & Offline Cache -->
+          <div class="settings-pane" id="spane-audio">
+            <div class="settings-section">
+              <label class="toggle-row"><span>人声增强（清晰度 EQ + 压缩）</span><input type="checkbox" id="chk-voice-boost" /></label>
+              <label class="toggle-row"><span>跳过静音（本地音频 / M4B）</span><input type="checkbox" id="chk-skip-silence" /></label>
+              <div class="toggle-row">
+                <span>快进 / 后退步长</span>
+                <select id="select-skip-seconds" class="compact-select">
+                  <option value="5">5 秒</option>
+                  <option value="10">10 秒</option>
+                  <option value="15" selected>15 秒</option>
+                  <option value="30">30 秒</option>
+                  <option value="45">45 秒</option>
+                </select>
+              </div>
+            </div>
+            <div class="divider-text"><span>离线语音缓存</span></div>
+            <div class="cache-stats-row">
+              <span id="tts-cache-stats">已缓存 0 条 · 0 MB</span>
+              <button class="ghost-btn" id="btn-clear-tts-cache" type="button">清空缓存</button>
+            </div>
+          </div>
+
+          <!-- Tab: Security & Keys -->
+          <div class="settings-pane" id="spane-security">
+            <div class="paste-form">
+              <div class="section-title-row">
+                <strong>代理访问口令</strong>
+                <span class="info-tip" title="当 Worker 配置了 APP_ACCESS_TOKEN 时填写；仅保存在本机">i</span>
+              </div>
+              <input type="password" id="setting-app-token" class="text-input" placeholder="可选：X-App-Token 访问口令" autocomplete="off" />
+              <div class="section-title-row">
+                <strong>自定义 API Key（可选）</strong>
+                <span class="info-tip" title="留空即使用已部署 Worker 内置的免费通道密钥">i</span>
+              </div>
+              <input type="password" id="setting-gemini-key" class="text-input" placeholder="Gemini API Key（可选覆盖）" autocomplete="off" />
+              <input type="password" id="setting-fish-key" class="text-input" placeholder="Fish Audio API Key（可选覆盖）" autocomplete="off" />
+              <button class="primary-btn full-width" id="btn-save-security" type="button">保存</button>
+            </div>
           </div>
         </div>
       </div>

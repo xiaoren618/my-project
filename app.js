@@ -2,12 +2,33 @@
  * 墨韵听书 (MoYun Audio) — iOS & macOS 跨端有声书与 TTS 听书引擎
  */
 
-import { parseEpub } from './epub.js';
+import { parseEpub } from './src/epub.js';
+import {
+  dbClearTtsCache,
+  dbDeleteBook,
+  dbGetAllBooks,
+  dbGetBlob,
+  dbGetTtsAudio,
+  dbGetTtsCacheStats,
+  dbPutBlob,
+  dbPutBook,
+  dbPutBookMeta,
+  dbPutTtsAudio,
+  dbSaveProgress
+} from './src/db.js';
+import {
+  DEFAULT_CLEANUP_CONFIG,
+  applyTtsCleanupRules,
+  decodeTextBuffer,
+  parseDocx,
+  parseM4bMetadata,
+  parsePdf,
+  parseTextIntoChapters,
+  splitIntoParagraphsAndSentences
+} from './src/parser.js';
+import { buildBackupPayload, mergeBackupPayload, webdavRequest } from './src/sync.js';
+import { createVoiceBoostChain, mergeAudioBuffersToWav } from './src/audio-fx.js';
 
-const DB_NAME = 'MoyunAudioDB';
-const DB_VERSION = 1;
-const STORE_BOOKS = 'books';
-const STORE_BLOBS = 'audioBlobs';
 const STORAGE_KEY_SETTINGS = 'moyun_settings_v1';
 
 const COVER_PALETTES = [
@@ -84,181 +105,8 @@ const SAMPLE_BOOKS = [
 ];
 
 /* ==========================================================================
-   IndexedDB Storage Layer
+   Formatting Utilities
    ========================================================================== */
-
-function openDatabase() {
-  return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = (e) => {
-      const db = e.target.result;
-      if (!db.objectStoreNames.contains(STORE_BOOKS)) {
-        db.createObjectStore(STORE_BOOKS, { keyPath: 'id' });
-      }
-      if (!db.objectStoreNames.contains(STORE_BLOBS)) {
-        db.createObjectStore(STORE_BLOBS);
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function dbGetAllBooks() {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_BOOKS, 'readonly');
-    const store = tx.objectStore(STORE_BOOKS);
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-async function dbPutBook(book) {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_BOOKS, 'readwrite');
-    tx.objectStore(STORE_BOOKS).put(book);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function dbDeleteBook(book) {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_BOOKS, STORE_BLOBS], 'readwrite');
-    tx.objectStore(STORE_BOOKS).delete(book.id);
-    if (book.type === 'audio' && Array.isArray(book.chapters)) {
-      book.chapters.forEach((ch) => {
-        if (ch.blobKey) tx.objectStore(STORE_BLOBS).delete(ch.blobKey);
-      });
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function dbPutBlob(key, blob) {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_BLOBS, 'readwrite');
-    tx.objectStore(STORE_BLOBS).put(blob, key);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function dbGetBlob(key) {
-  const db = await openDatabase();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_BLOBS, 'readonly');
-    const req = tx.objectStore(STORE_BLOBS).get(key);
-    req.onsuccess = () => resolve(req.result || null);
-    req.onerror = () => reject(req.error);
-  });
-}
-
-/* ==========================================================================
-   Text & Chapter Parsing Utilities
-   ========================================================================== */
-
-function parseTextIntoChapters(rawText, fallbackTitle = '正文') {
-  const text = rawText.replace(/\r\n/g, '\n').trim();
-  if (!text) return [{ title: fallbackTitle, content: '' }];
-
-  const lines = text.split('\n');
-  const headingRegex = /^(?:#{1,3}\s+.+|第[零一二三四五六七八九十百千万0-9]+[章回节卷集部篇](?:[：:\s].*)?|Chapter\s+\d+(?:[：:.\s].*)?)$/i;
-
-  const chapters = [];
-  let currentTitle = null;
-  let buffer = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (headingRegex.test(trimmed) && trimmed.length <= 60) {
-      if (buffer.join('\n').trim()) {
-        chapters.push({
-          title: currentTitle || '序章',
-          content: buffer.join('\n').trim()
-        });
-      }
-      currentTitle = trimmed.replace(/^#{1,3}\s+/, '');
-      buffer = [];
-    } else {
-      buffer.push(line);
-    }
-  }
-
-  if (buffer.join('\n').trim()) {
-    chapters.push({
-      title: currentTitle || fallbackTitle,
-      content: buffer.join('\n').trim()
-    });
-  }
-
-  if (chapters.length === 1 && chapters[0].content.length > 3200) {
-    return splitLargeText(chapters[0].content, chapters[0].title);
-  }
-
-  return chapters.length ? chapters : [{ title: fallbackTitle, content: text }];
-}
-
-function splitLargeText(text, baseTitle) {
-  const paragraphs = text.split(/\n+/).filter((p) => p.trim());
-  const parts = [];
-  let acc = [];
-  let len = 0;
-
-  for (const p of paragraphs) {
-    acc.push(p);
-    len += p.length;
-    if (len >= 2400) {
-      parts.push({
-        title: `${baseTitle} (${parts.length + 1})`,
-        content: acc.join('\n')
-      });
-      acc = [];
-      len = 0;
-    }
-  }
-  if (acc.length) {
-    parts.push({
-      title: parts.length ? `${baseTitle} (${parts.length + 1})` : baseTitle,
-      content: acc.join('\n')
-    });
-  }
-  return parts;
-}
-
-function splitIntoParagraphsAndSentences(text) {
-  const paragraphs = text.split(/\n+/).filter((p) => p.trim());
-  const allSentences = [];
-  const structured = [];
-
-  for (const para of paragraphs) {
-    const rawPieces = para.match(/[^。！？.!?\n]+[。！？.!?\n”"’']*/g) || [para];
-    const cleanPieces = [];
-    for (const raw of rawPieces) {
-      const s = raw.trim();
-      if (!s) continue;
-      if (!/[\u4e00-\u9fa5a-zA-Z0-9]/.test(s) && cleanPieces.length) {
-        cleanPieces[cleanPieces.length - 1] += s;
-      } else {
-        cleanPieces.push(s);
-      }
-    }
-    const indices = [];
-    for (const piece of cleanPieces) {
-      indices.push(allSentences.length);
-      allSentences.push(piece);
-    }
-    structured.push({ indices, pieces: cleanPieces });
-  }
-
-  return { allSentences, structured };
-}
 
 function formatSeconds(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '00:00';
@@ -373,6 +221,20 @@ const state = {
   selectedVoiceURI: '',
   fishApiKey: '',
   geminiApiKey: '',
+  appAccessToken: '',
+  searchQuery: '',
+  cleanupConfig: { ...DEFAULT_CLEANUP_CONFIG, rules: [] },
+  voiceBoost: false,
+  skipSilence: false,
+  skipSeconds: 15,
+  webdav: { url: '', user: '', pass: '' },
+  voiceBoostChain: null,
+  cachingChapter: false,
+  cacheAbortController: null,
+  loadedAudioBlobKey: null,
+  progressTimer: null,
+  sentProgressRaf: 0,
+  selectedHighlight: null,
   speed: 1.0,
   volume: 1.0,
   isMuted: false,
@@ -470,7 +332,21 @@ const dom = {
   pasteTitle: document.getElementById('paste-title'),
   pasteAuthor: document.getElementById('paste-author'),
   pasteContent: document.getElementById('paste-content'),
-  toast: document.getElementById('toast')
+  toast: document.getElementById('toast'),
+  bookSearchInput: document.getElementById('book-search-input'),
+  btnOpenSettings: document.getElementById('btn-open-settings'),
+  settingsModal: document.getElementById('settings-modal'),
+  btnCacheChapter: document.getElementById('btn-cache-chapter'),
+  cacheChapterLabel: document.getElementById('cache-chapter-label'),
+  btnExportChapter: document.getElementById('btn-export-chapter'),
+  btnAiAssist: document.getElementById('btn-ai-assist'),
+  aiAssistModal: document.getElementById('ai-assist-modal'),
+  aiOutputBox: document.getElementById('ai-output-box'),
+  btnExportNotes: document.getElementById('btn-export-notes'),
+  bookFulltextInput: document.getElementById('book-fulltext-input'),
+  searchResultList: document.getElementById('search-result-list'),
+  btnJumpCurrent: document.getElementById('btn-jump-current'),
+  selectionToolbar: document.getElementById('selection-toolbar')
 };
 
 /* ==========================================================================
@@ -488,6 +364,24 @@ function loadSettings() {
     if (saved.selectedVoiceURI) state.selectedVoiceURI = saved.selectedVoiceURI;
     if (saved.fishApiKey) state.fishApiKey = saved.fishApiKey;
     if (saved.geminiApiKey) state.geminiApiKey = saved.geminiApiKey;
+    if (saved.appAccessToken) state.appAccessToken = saved.appAccessToken;
+    if (saved.cleanupConfig && typeof saved.cleanupConfig === 'object') {
+      state.cleanupConfig = {
+        ...DEFAULT_CLEANUP_CONFIG,
+        ...saved.cleanupConfig,
+        rules: Array.isArray(saved.cleanupConfig.rules) ? saved.cleanupConfig.rules : []
+      };
+    }
+    if (typeof saved.voiceBoost === 'boolean') state.voiceBoost = saved.voiceBoost;
+    if (typeof saved.skipSilence === 'boolean') state.skipSilence = saved.skipSilence;
+    if (typeof saved.skipSeconds === 'number') state.skipSeconds = saved.skipSeconds;
+    if (saved.webdav && typeof saved.webdav === 'object') {
+      state.webdav = {
+        url: saved.webdav.url || '',
+        user: saved.webdav.user || '',
+        pass: saved.webdav.pass || ''
+      };
+    }
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
     if (typeof saved.volume === 'number') state.volume = saved.volume;
@@ -508,6 +402,12 @@ function saveSettings() {
       selectedVoiceURI: state.selectedVoiceURI,
       fishApiKey: state.fishApiKey,
       geminiApiKey: state.geminiApiKey,
+      appAccessToken: state.appAccessToken,
+      cleanupConfig: state.cleanupConfig,
+      voiceBoost: state.voiceBoost,
+      skipSilence: state.skipSilence,
+      skipSeconds: state.skipSeconds,
+      webdav: state.webdav,
       activeBookId: state.activeBookId,
       listenSeconds: state.listenSeconds
     })
@@ -700,9 +600,13 @@ function populateVoices() {
    ========================================================================== */
 
 function renderLibrary() {
-  const filtered = state.books.filter((b) =>
-    state.filter === 'all' ? true : b.type === state.filter
-  );
+  const q = (state.searchQuery || '').trim().toLowerCase();
+  const filtered = state.books.filter((b) => {
+    const typeOk = state.filter === 'all' ? true : b.type === state.filter;
+    if (!typeOk) return false;
+    if (!q) return true;
+    return (b.title || '').toLowerCase().includes(q) || (b.author || '').toLowerCase().includes(q);
+  });
   dom.libraryCount.textContent = `${state.books.length} 本`;
   dom.bookList.innerHTML = '';
 
@@ -714,10 +618,18 @@ function renderLibrary() {
       btn.setAttribute('role', 'button');
       btn.setAttribute('tabindex', '0');
 
-      const cover = document.createElement('div');
-      cover.className = 'book-cover';
-      cover.style.background = book.coverStyle || COVER_PALETTES[0];
-      cover.textContent = (book.title || '书').trim().charAt(0).toUpperCase();
+      let cover;
+      if (book.coverDataUrl) {
+        cover = document.createElement('img');
+        cover.className = 'book-cover-img';
+        cover.src = book.coverDataUrl;
+        cover.alt = book.title || '封面';
+      } else {
+        cover = document.createElement('div');
+        cover.className = 'book-cover';
+        cover.style.background = book.coverStyle || COVER_PALETTES[0];
+        cover.textContent = (book.title || '书').trim().charAt(0).toUpperCase();
+      }
 
       const info = document.createElement('div');
       info.className = 'book-info';
@@ -855,7 +767,7 @@ function renderBookmarks(book) {
     del.addEventListener('click', async (e) => {
       e.stopPropagation();
       book.bookmarks.splice(idx, 1);
-      await dbPutBook(book);
+      await dbPutBookMeta(book);
       renderBookmarks(book);
     });
 
@@ -919,7 +831,10 @@ function activateChapterState(book, chapterIdx, { resetSentence = false, persist
   renderLibrary();
   updateTTSProgressUI(book.progress.sentenceIndex || 0, state.sentences.length);
   updateMediaSession(book, chapter);
-  if (persist) dbPutBook(book);
+  if (persist) {
+    book.progress.updatedAt = Date.now();
+    dbSaveProgress(book.id, book.progress);
+  }
 }
 
 function renderChapterBlock(book, chapterIdx, isFirstBlock) {
@@ -928,6 +843,12 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
 
   const { allSentences, structured } = splitIntoParagraphsAndSentences(chapter.content);
   state.loadedChapters.set(chapterIdx, allSentences);
+
+  const highlightSet = new Set(
+    (book.bookmarks || [])
+      .filter((bm) => bm.kind === 'highlight' && bm.chapterIndex === chapterIdx)
+      .map((bm) => bm.sentenceIndex)
+  );
 
   const section = document.createElement('section');
   section.className = 'chapter-block';
@@ -946,18 +867,21 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
     para.pieces.forEach((piece, i) => {
       const sIdx = para.indices[i];
       const span = document.createElement('span');
-      span.className = 'sentence';
+      span.className = `sentence${highlightSet.has(sIdx) ? ' is-highlighted' : ''}`;
       span.dataset.chapterIndex = String(chapterIdx);
       span.dataset.index = String(sIdx);
       span.textContent = piece;
       span.addEventListener('click', () => {
+        const sel = window.getSelection();
+        if (sel && sel.toString().trim().length > 0) return;
         if (book.progress.chapterIndex !== chapterIdx) {
           activateChapterState(book, chapterIdx, { resetSentence: false, persist: false });
         }
         book.progress.sentenceIndex = sIdx;
+        book.progress.updatedAt = Date.now();
         highlightSentence(sIdx, false, chapterIdx);
         updateTTSProgressUI(sIdx, state.sentences.length);
-        dbPutBook(book);
+        dbSaveProgress(book.id, book.progress);
         if (state.isPlaying) {
           speakFromSentence(sIdx);
         } else {
@@ -974,6 +898,26 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
     state.maxLoadedChapterIdx = chapterIdx;
   }
   return allSentences;
+}
+
+function pruneDistantChapterBlocks() {
+  if (!dom.readerView || !dom.readerContent) return;
+  const blocks = dom.readerContent.querySelectorAll('.chapter-block');
+  if (blocks.length <= 12) return;
+  const book = getActiveBook();
+  const activeCh = book?.progress?.chapterIndex || 0;
+  let removedHeight = 0;
+  for (let i = 0; i < blocks.length - 10; i++) {
+    const block = blocks[i];
+    const chIdx = Number(block.dataset.chapterIndex);
+    if (chIdx >= activeCh - 1) break;
+    removedHeight += block.offsetHeight + 36;
+    state.loadedChapters.delete(chIdx);
+    block.remove();
+  }
+  if (removedHeight > 0) {
+    dom.readerView.scrollTop = Math.max(0, dom.readerView.scrollTop - removedHeight);
+  }
 }
 
 function appendNextChapterIfNeeded() {
@@ -1013,16 +957,20 @@ async function loadChapter(book, chapterIdx, autoPlay = false) {
   if (!chapter) return;
 
   book.progress.chapterIndex = chapterIdx;
+  book.progress.updatedAt = Date.now();
   dom.activeChapterTitle.textContent = chapter.title;
   renderChapters(book);
   renderLibrary();
-  await dbPutBook(book);
+  dbSaveProgress(book.id, book.progress).catch(() => {});
 
   if (book.type === 'tts') {
     dom.readerContent.hidden = false;
     dom.fontControls.style.display = 'flex';
     dom.audioStage.hidden = true;
     dom.voiceSelect.hidden = false;
+    if (dom.btnCacheChapter) dom.btnCacheChapter.hidden = false;
+    if (dom.btnExportChapter) dom.btnExportChapter.hidden = false;
+    if (dom.btnAiAssist) dom.btnAiAssist.hidden = false;
     dom.readerContent.scrollTop = 0;
     if (dom.readerView) dom.readerView.scrollTop = 0;
 
@@ -1054,22 +1002,63 @@ async function loadChapter(book, chapterIdx, autoPlay = false) {
       setupChapterObserver(book);
     });
   } else {
-    // Local Audio Book
+    // Local Audio Book / Single-file M4B with embedded chapters
     disconnectChapterObserver();
     if (dom.readerScrollSentinel) dom.readerScrollSentinel.hidden = true;
+    if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
+    if (dom.btnCacheChapter) dom.btnCacheChapter.hidden = true;
+    if (dom.btnExportChapter) dom.btnExportChapter.hidden = true;
+    if (dom.btnAiAssist) dom.btnAiAssist.hidden = true;
     dom.readerContent.hidden = true;
     dom.fontControls.style.display = 'none';
     dom.audioStage.hidden = false;
     dom.voiceSelect.hidden = true;
 
-    dom.audioCoverArt.style.background = book.coverStyle || COVER_PALETTES[0];
-    dom.audioCoverInitials.textContent = (book.title || '书').charAt(0).toUpperCase();
+    if (book.coverDataUrl) {
+      dom.audioCoverArt.style.background = `center / cover no-repeat url("${book.coverDataUrl}")`;
+      dom.audioCoverInitials.textContent = '';
+    } else {
+      dom.audioCoverArt.style.background = book.coverStyle || COVER_PALETTES[0];
+      dom.audioCoverInitials.textContent = (book.title || '书').charAt(0).toUpperCase();
+    }
     dom.audioTrackTitle.textContent = chapter.title;
     dom.audioBookMeta.textContent = `${book.title} · ${book.author || '本地有声书'}`;
+
+    const isSharedBlob = state.loadedAudioBlobKey === chapter.blobKey && state.currentObjectUrl;
+    const defaultStart = typeof chapter.startTime === 'number' ? chapter.startTime : 0;
+    const nextChapter = book.chapters[chapterIdx + 1];
+    const chapterEnd =
+      nextChapter &&
+      nextChapter.blobKey === chapter.blobKey &&
+      typeof nextChapter.startTime === 'number'
+        ? nextChapter.startTime
+        : Infinity;
+    const savedAudioTime = Number(book.progress.audioTime) || 0;
+    const resolveChapterAudioTime = (duration) => {
+      const candidate =
+        savedAudioTime >= defaultStart && savedAudioTime < chapterEnd
+          ? savedAudioTime
+          : defaultStart;
+      return Number.isFinite(duration) && duration > 0
+        ? Math.min(candidate, duration)
+        : candidate;
+    };
+
+    if (isSharedBlob && state.audioEl.readyState >= 1) {
+      const targetTime = resolveChapterAudioTime(state.audioEl.duration);
+      state.audioEl.currentTime = targetTime;
+      book.progress.audioTime = targetTime;
+      state.audioEl.playbackRate = state.speed;
+      updateAudioProgressUI();
+      updateMediaSession(book, chapter);
+      if (autoPlay) startPlayback();
+      return;
+    }
 
     if (state.currentObjectUrl) {
       URL.revokeObjectURL(state.currentObjectUrl);
       state.currentObjectUrl = null;
+      state.loadedAudioBlobKey = null;
     }
 
     const blob = await dbGetBlob(chapter.blobKey);
@@ -1078,15 +1067,18 @@ async function loadChapter(book, chapterIdx, autoPlay = false) {
       return;
     }
     state.currentObjectUrl = URL.createObjectURL(blob);
+    state.loadedAudioBlobKey = chapter.blobKey;
     state.audioEl.src = state.currentObjectUrl;
     state.audioEl.playbackRate = state.speed;
 
     state.audioEl.onloadedmetadata = () => {
-      const targetTime = Math.min(book.progress.audioTime || 0, state.audioEl.duration || 0);
+      const targetTime = resolveChapterAudioTime(state.audioEl.duration);
       state.audioEl.currentTime = targetTime;
+      book.progress.audioTime = targetTime;
       updateAudioProgressUI();
       if (autoPlay) startPlayback();
     };
+    updateMediaSession(book, chapter);
     return;
   }
 
@@ -1228,20 +1220,23 @@ function ensureAudioContext() {
     state.audioCtx = new Ctx();
     state.ttsGainNode = state.audioCtx.createGain();
     state.ttsGainNode.gain.value = state.isMuted ? 0 : state.volume;
+    state.voiceBoostChain = createVoiceBoostChain(state.audioCtx);
+    state.voiceBoostChain.setEnabled(state.voiceBoost);
+    state.ttsGainNode.connect(state.voiceBoostChain.input);
 
     // 优先经 MediaStreamDestination 输出到单一持久 <audio>，避免 iOS 息屏挂起 WebAudio
     if (typeof state.audioCtx.createMediaStreamDestination === 'function') {
       try {
         state.ttsStreamDest = state.audioCtx.createMediaStreamDestination();
-        state.ttsGainNode.connect(state.ttsStreamDest);
+        state.voiceBoostChain.output.connect(state.ttsStreamDest);
         state.ttsStreamAudioEl.srcObject = state.ttsStreamDest.stream;
         state.ttsStreamAudioEl.volume = 1.0;
       } catch (_) {
         state.ttsStreamDest = null;
-        state.ttsGainNode.connect(state.audioCtx.destination);
+        state.voiceBoostChain.output.connect(state.audioCtx.destination);
       }
     } else {
-      state.ttsGainNode.connect(state.audioCtx.destination);
+      state.voiceBoostChain.output.connect(state.audioCtx.destination);
     }
 
     state.audioCtx.onstatechange = () => {
@@ -1256,8 +1251,8 @@ function ensureAudioContext() {
   if (state.ttsStreamDest && state.ttsStreamAudioEl.paused) {
     state.ttsStreamAudioEl.play().catch(() => {
       try {
-        state.ttsGainNode.disconnect(state.ttsStreamDest);
-        state.ttsGainNode.connect(state.audioCtx.destination);
+        state.voiceBoostChain.output.disconnect(state.ttsStreamDest);
+        state.voiceBoostChain.output.connect(state.audioCtx.destination);
       } catch (_) {}
       state.ttsStreamDest = null;
     });
@@ -1457,6 +1452,15 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
   }
 }
 
+function getCleanupSignature() {
+  const c = state.cleanupConfig || DEFAULT_CLEANUP_CONFIG;
+  const activeRules = (c.rules || [])
+    .filter((r) => r && r.enabled !== false && r.pattern)
+    .map((r) => `${r.isRegex ? 'r' : 's'}:${r.pattern}->${r.replacement || ''}`)
+    .join(';');
+  return `${c.skipUrls ? 1 : 0}${c.skipFootnotes ? 1 : 0}${c.skipDecorators ? 1 : 0}:${activeRules}`;
+}
+
 function getFreeAiTTSCacheKey(text, voiceId) {
   const isFish = voiceId.startsWith('fish:');
   const isGemini = voiceId.startsWith('gemini:');
@@ -1465,20 +1469,37 @@ function getFreeAiTTSCacheKey(text, voiceId) {
     : isGemini
       ? (state.geminiApiKey ? 'gkey' : 'gnokey')
       : 'edge';
-  // Fish 免费模型固定 1.0x 合成并在客户端保音高调速，缓存键忽略倍速以便换速秒切
   const speedTag = isFish ? '1.0' : String(state.speed);
-  return `free|${keyTag}|${voiceId}|${speedTag}|${text}`;
+  const sig = getCleanupSignature();
+  return `free|${keyTag}|${voiceId}|${speedTag}|${sig}|${text}`;
 }
 
-function fetchFreeAiTTSBuffer(text, voiceId, externalSignal = null) {
+async function fetchFreeAiTTSBuffer(text, voiceId, externalSignal = null, meta = null) {
   const isFish = voiceId.startsWith('fish:');
   const isGemini = voiceId.startsWith('gemini:');
   if (isGemini && !GEMINI_TTS_ENDPOINT) {
     const err = new Error('CF_PROXY_UNDEPLOYED');
     err.code = 'CF_PROXY_UNDEPLOYED';
-    return Promise.reject(err);
+    throw err;
   }
+
+  const cacheKey = getFreeAiTTSCacheKey(text, voiceId);
+  if (state.ttsPrefetchCache.has(cacheKey)) {
+    return state.ttsPrefetchCache.get(cacheKey);
+  }
+
+  // 优先读取 IndexedDB 持久化离线语音缓存
+  const persisted = await dbGetTtsAudio(cacheKey).catch(() => null);
+  if (persisted?.buffer && persisted.buffer.byteLength > 0) {
+    state.ttsPrefetchCache.set(cacheKey, persisted.buffer);
+    return persisted.buffer;
+  }
+
+  const cleanedText = applyTtsCleanupRules(text, state.cleanupConfig) || text;
   const headers = { 'Content-Type': 'application/json' };
+  if (state.appAccessToken) {
+    headers['X-App-Token'] = state.appAccessToken;
+  }
   if (isFish && state.fishApiKey) {
     headers['X-Fish-Api-Key'] = state.fishApiKey;
   }
@@ -1486,22 +1507,64 @@ function fetchFreeAiTTSBuffer(text, voiceId, externalSignal = null) {
     headers['X-Gemini-Api-Key'] = state.geminiApiKey;
   }
   const endpoint = isGemini ? GEMINI_TTS_ENDPOINT : isFish ? FISH_TTS_ENDPOINT : FREE_AI_TTS_ENDPOINT;
-  const cacheKey = getFreeAiTTSCacheKey(text, voiceId);
   const timeoutMs = isFish ? 90000 : 20000;
-  return fetchTTSBuffer(
+  const buf = await fetchTTSBuffer(
     endpoint,
     headers,
-    { input: text, voice: voiceId, speed: isFish ? 1.0 : state.speed },
+    { input: cleanedText, voice: voiceId, speed: isFish ? 1.0 : state.speed },
     cacheKey,
     timeoutMs,
     externalSignal
   );
+
+  // 异步写入持久化缓存（支持断网重听）
+  const activeBook = meta?.bookId ? { id: meta.bookId } : getActiveBook();
+  const chapterIndex = meta?.chapterIndex ?? activeBook?.progress?.chapterIndex ?? 0;
+  dbPutTtsAudio({
+    key: cacheKey,
+    bookId: activeBook?.id || 'global',
+    chapterIndex,
+    voiceKey: voiceId,
+    buffer: buf.slice(0),
+    mimeType: isGemini ? 'audio/wav' : 'audio/mpeg'
+  }).catch(() => {});
+
+  return buf;
+}
+
+function startSentenceProgressAnim(chapterIdx, index, durationSec) {
+  if (state.sentProgressRaf) {
+    cancelAnimationFrame(state.sentProgressRaf);
+    state.sentProgressRaf = 0;
+  }
+  const el = dom.readerContent.querySelector(
+    `.sentence[data-chapter-index="${chapterIdx}"][data-index="${index}"]`
+  );
+  if (!el || !durationSec || !Number.isFinite(durationSec)) return;
+  const startAt = performance.now();
+  const totalMs = Math.max(200, durationSec * 1000);
+  const tick = (now) => {
+    if (!state.isPlaying || !el.classList.contains('active')) {
+      el.style.removeProperty('--sent-progress');
+      state.sentProgressRaf = 0;
+      return;
+    }
+    const pct = Math.min(100, ((now - startAt) / totalMs) * 100);
+    el.style.setProperty('--sent-progress', `${pct.toFixed(1)}%`);
+    if (pct < 100) {
+      state.sentProgressRaf = requestAnimationFrame(tick);
+    } else {
+      state.sentProgressRaf = 0;
+    }
+  };
+  state.sentProgressRaf = requestAnimationFrame(tick);
 }
 
 async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate = 1.0) {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.playbackState = 'playing';
   }
+  const activeCh = getActiveBook()?.progress?.chapterIndex ?? 0;
   const needsClientSpeed = Math.abs(playbackRate - 1.0) > 0.01;
   if (!needsClientSpeed) {
     const ctx = ensureAudioContext();
@@ -1517,6 +1580,7 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
         src.buffer = decoded;
         src.connect(state.ttsGainNode);
         state.activeBufferSource = src;
+        startSentenceProgressAnim(activeCh, index, decoded.duration);
         src.onended = () => {
           if (state.activeBufferSource === src) {
             state.activeBufferSource = null;
@@ -1537,6 +1601,11 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
   state.ttsAudioEl.preservesPitch = true;
   state.ttsAudioEl.webkitPreservesPitch = true;
   state.ttsAudioEl.playbackRate = playbackRate;
+  state.ttsAudioEl.onloadedmetadata = () => {
+    if (currentSession === state.ttsSessionId && state.isPlaying) {
+      startSentenceProgressAnim(activeCh, index, state.ttsAudioEl.duration / Math.max(0.5, playbackRate));
+    }
+  };
   state.ttsAudioEl.onended = () => {
     URL.revokeObjectURL(blobUrl);
     if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
@@ -1568,9 +1637,11 @@ async function speakFromSentence(index) {
 
   const text = state.sentences[index];
   book.progress.sentenceIndex = index;
+  book.progress.updatedAt = Date.now();
   highlightSentence(index, true, book.progress.chapterIndex);
   updateTTSProgressUI(index, state.sentences.length);
-  dbPutBook(book);
+  // 拆表后仅写入 ~80 字节进度记录，彻底告别逐句整本重写
+  dbSaveProgress(book.id, book.progress);
 
   // 0. 免费真人 AI 音色（自动匹配 或 手动选择 ai-free:）
   const isAutoMatch = !state.selectedVoiceURI;
@@ -1768,17 +1839,21 @@ function skipStep(direction) {
       Math.min(state.sentences.length - 1, (book.progress.sentenceIndex || 0) + direction)
     );
     book.progress.sentenceIndex = next;
-    highlightSentence(next, true);
+    book.progress.updatedAt = Date.now();
+    highlightSentence(next, true, book.progress.chapterIndex);
     updateTTSProgressUI(next, state.sentences.length);
-    dbPutBook(book);
+    dbSaveProgress(book.id, book.progress);
     if (state.isPlaying) speakFromSentence(next);
   } else {
+    const stepSec = Math.max(5, Math.min(60, Number(state.skipSeconds) || 15));
     const target = Math.max(
       0,
-      Math.min(state.audioEl.duration || 0, (state.audioEl.currentTime || 0) + direction * 15)
+      Math.min(state.audioEl.duration || 0, (state.audioEl.currentTime || 0) + direction * stepSec)
     );
     state.audioEl.currentTime = target;
     book.progress.audioTime = target;
+    book.progress.updatedAt = Date.now();
+    dbSaveProgress(book.id, book.progress);
     updateAudioProgressUI();
   }
 }
@@ -1873,10 +1948,11 @@ async function handleFilesImport(fileList) {
 
   const textFiles = files.filter((f) => /\.(txt|md)$/i.test(f.name) || f.type.startsWith('text/'));
   const audioFiles = files.filter((f) => /\.(mp3|m4a|m4b|wav|ogg)$/i.test(f.name) || f.type.startsWith('audio/'));
-
   const epubFiles = files.filter((f) => /\.epub$/i.test(f.name) || f.type === 'application/epub+zip');
+  const docxFiles = files.filter((f) => /\.docx$/i.test(f.name));
   const pdfFiles = files.filter((f) => /\.pdf$/i.test(f.name));
-  if (pdfFiles.length) showToast('暂不支持 PDF，请下载 EPUB 或 TXT 版本');
+
+  let importedAny = false;
 
   for (const file of epubFiles) {
     try {
@@ -1888,22 +1964,72 @@ async function handleFilesImport(fileList) {
         author: parsed.author || 'EPUB 导入',
         type: 'tts',
         coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+        coverDataUrl: parsed.coverDataUrl || '',
         createdAt: Date.now(),
-        progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 },
+        progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0, updatedAt: Date.now() },
         bookmarks: [],
         chapters: parsed.chapters
       };
       await dbPutBook(book);
       state.books.push(book);
       await selectBook(book.id, false);
+      importedAny = true;
     } catch (err) {
       showToast(`EPUB 导入失败：${err.message}`);
-      return;
+    }
+  }
+
+  for (const file of docxFiles) {
+    try {
+      showToast(`正在解析《${file.name}》…`);
+      const baseName = file.name.replace(/\.docx$/i, '');
+      const parsed = await parseDocx(await file.arrayBuffer(), baseName);
+      const book = {
+        id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: parsed.title,
+        author: parsed.author || 'DOCX 导入',
+        type: 'tts',
+        coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+        createdAt: Date.now(),
+        progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0, updatedAt: Date.now() },
+        bookmarks: [],
+        chapters: parsed.chapters
+      };
+      await dbPutBook(book);
+      state.books.push(book);
+      await selectBook(book.id, false);
+      importedAny = true;
+    } catch (err) {
+      showToast(`DOCX 导入失败：${err.message}`);
+    }
+  }
+
+  for (const file of pdfFiles) {
+    try {
+      showToast(`正在解析《${file.name}》…`);
+      const parsed = await parsePdf(file);
+      const book = {
+        id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        title: parsed.title,
+        author: parsed.author || 'PDF 导入',
+        type: 'tts',
+        coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+        createdAt: Date.now(),
+        progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0, updatedAt: Date.now() },
+        bookmarks: [],
+        chapters: parsed.chapters
+      };
+      await dbPutBook(book);
+      state.books.push(book);
+      await selectBook(book.id, false);
+      importedAny = true;
+    } catch (err) {
+      showToast(`PDF 导入失败：${err.message}`);
     }
   }
 
   for (const file of textFiles) {
-    const content = await file.text();
+    const content = decodeTextBuffer(await file.arrayBuffer());
     const baseName = file.name.replace(/\.(txt|md)$/i, '');
     const chapters = parseTextIntoChapters(content, baseName);
     const book = {
@@ -1913,50 +2039,83 @@ async function handleFilesImport(fileList) {
       type: 'tts',
       coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
       createdAt: Date.now(),
-      progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 },
+      progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0, updatedAt: Date.now() },
       bookmarks: [],
       chapters
     };
     await dbPutBook(book);
     state.books.push(book);
     await selectBook(book.id, false);
+    importedAny = true;
   }
 
   if (audioFiles.length) {
     const sorted = [...audioFiles].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
-    const firstTitle = sorted[0].name.replace(/\.(mp3|m4a|m4b|wav|ogg)$/i, '');
-    const bookTitle = sorted.length > 1 ? `${firstTitle} 等 ${sorted.length} 集` : firstTitle;
+    const firstFile = sorted[0];
+    const firstTitle = firstFile.name.replace(/\.(mp3|m4a|m4b|wav|ogg)$/i, '');
     const bookId = `audio-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let bookTitle = sorted.length > 1 ? `${firstTitle} 等 ${sorted.length} 集` : firstTitle;
+    let bookAuthor = '本地有声书';
+    let coverDataUrl = '';
+    let chapters = [];
 
-    const chapters = [];
-    for (let i = 0; i < sorted.length; i++) {
-      const f = sorted[i];
-      const blobKey = `${bookId}-ch-${i}`;
-      await dbPutBlob(blobKey, f);
-      chapters.push({
-        title: f.name.replace(/\.(mp3|m4a|m4b|wav|ogg)$/i, ''),
-        blobKey
-      });
+    // 单文件 M4B/M4A 尝试解析内嵌章节与封面
+    if (sorted.length === 1 && /\.(m4b|m4a)$/i.test(firstFile.name)) {
+      try {
+        const meta = parseM4bMetadata(await firstFile.arrayBuffer());
+        if (meta.title) bookTitle = meta.title;
+        if (meta.author) bookAuthor = meta.author;
+        if (meta.coverDataUrl) coverDataUrl = meta.coverDataUrl;
+        const blobKey = `${bookId}-ch-0`;
+        await dbPutBlob(blobKey, firstFile);
+        if (meta.chapters.length > 0) {
+          chapters = meta.chapters.map((ch) => ({
+            title: ch.title,
+            blobKey,
+            startTime: ch.startTime
+          }));
+        } else {
+          chapters = [{ title: bookTitle, blobKey, startTime: 0 }];
+        }
+      } catch {
+        chapters = [];
+      }
+    }
+
+    if (!chapters.length) {
+      for (let i = 0; i < sorted.length; i++) {
+        const f = sorted[i];
+        const blobKey = `${bookId}-ch-${i}`;
+        await dbPutBlob(blobKey, f);
+        chapters.push({
+          title: f.name.replace(/\.(mp3|m4a|m4b|wav|ogg)$/i, ''),
+          blobKey
+        });
+      }
     }
 
     const book = {
       id: bookId,
       title: bookTitle,
-      author: '本地有声书',
+      author: bookAuthor,
       type: 'audio',
       coverStyle: COVER_PALETTES[state.books.length % COVER_PALETTES.length],
+      coverDataUrl,
       createdAt: Date.now(),
-      progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 },
+      progress: { chapterIndex: 0, sentenceIndex: 0, audioTime: 0, updatedAt: Date.now() },
       bookmarks: [],
       chapters
     };
     await dbPutBook(book);
     state.books.push(book);
     await selectBook(book.id, false);
+    importedAny = true;
   }
 
-  dom.importModal.hidden = true;
-  showToast('导入成功，已添加到书架');
+  if (importedAny) {
+    dom.importModal.hidden = true;
+    showToast('导入成功，已添加到书架');
+  }
 }
 
 async function removeBook(bookId) {
@@ -2006,8 +2165,17 @@ function wireEvents() {
       document.querySelectorAll('.drawer-tab').forEach((t) => t.classList.toggle('active', t === tab));
       document.getElementById('panel-chapters').classList.toggle('active', target === 'chapters');
       document.getElementById('panel-bookmarks').classList.toggle('active', target === 'bookmarks');
+      document.getElementById('panel-search')?.classList.toggle('active', target === 'search');
     });
   });
+
+  // Library search
+  if (dom.bookSearchInput) {
+    dom.bookSearchInput.addEventListener('input', (e) => {
+      state.searchQuery = e.target.value || '';
+      renderLibrary();
+    });
+  }
 
   // Mobile drawers
   document.getElementById('btn-toggle-library').addEventListener('click', () => {
@@ -2158,12 +2326,78 @@ function wireEvents() {
     }
   });
 
-  // Audio element events
+  // Audio element events: throttle lightweight progress saves & optional silence skip
+  let lastAudioSaveTs = 0;
+  let silenceTimer = null;
+  let silenceSince = 0;
+  const setupAudioSilenceSkip = () => {
+    if (!state.skipSilence || state.localAudioAnalyser || !state.audioCtx) return;
+    try {
+      const src = state.audioCtx.createMediaElementSource(state.audioEl);
+      const analyser = state.audioCtx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
+      analyser.connect(state.audioCtx.destination);
+      state.localAudioAnalyser = analyser;
+    } catch {
+      state.localAudioAnalyser = null;
+    }
+  };
+  const stopSilenceMonitor = () => {
+    if (silenceTimer) {
+      clearInterval(silenceTimer);
+      silenceTimer = null;
+    }
+    silenceSince = 0;
+  };
+  state.audioEl.addEventListener('play', () => {
+    if (!state.skipSilence) return;
+    ensureAudioContext();
+    setupAudioSilenceSkip();
+    if (!state.localAudioAnalyser || silenceTimer) return;
+    const samples = new Uint8Array(state.localAudioAnalyser.frequencyBinCount);
+    silenceTimer = setInterval(() => {
+      if (state.audioEl.paused || !state.skipSilence) {
+        state.audioEl.playbackRate = state.speed;
+        stopSilenceMonitor();
+        return;
+      }
+      state.localAudioAnalyser.getByteTimeDomainData(samples);
+      let sum = 0;
+      for (let i = 0; i < samples.length; i++) {
+        const v = (samples[i] - 128) / 128;
+        sum += v * v;
+      }
+      const rms = Math.sqrt(sum / samples.length);
+      if (rms < 0.012) {
+        if (!silenceSince) silenceSince = Date.now();
+        else if (Date.now() - silenceSince > 350) {
+          const boost = Math.min(2.4, Math.max(state.speed, state.speed * 1.6));
+          if (Math.abs(state.audioEl.playbackRate - boost) > 0.05) {
+            state.audioEl.playbackRate = boost;
+          }
+        }
+      } else {
+        silenceSince = 0;
+        if (Math.abs(state.audioEl.playbackRate - state.speed) > 0.05) {
+          state.audioEl.playbackRate = state.speed;
+        }
+      }
+    }, 120);
+  });
+  state.audioEl.addEventListener('pause', stopSilenceMonitor);
+  state.audioEl.addEventListener('ended', stopSilenceMonitor);
   state.audioEl.addEventListener('timeupdate', () => {
     const book = getActiveBook();
     if (!book || book.type !== 'audio') return;
     book.progress.audioTime = state.audioEl.currentTime;
     updateAudioProgressUI();
+    const now = Date.now();
+    if (now - lastAudioSaveTs > 3000) {
+      lastAudioSaveTs = now;
+      book.progress.updatedAt = now;
+      dbSaveProgress(book.id, book.progress);
+    }
   });
 
   state.audioEl.addEventListener('ended', () => {
@@ -2196,10 +2430,568 @@ function wireEvents() {
     };
     book.bookmarks = book.bookmarks || [];
     book.bookmarks.unshift(bookmark);
-    await dbPutBook(book);
+    await dbPutBookMeta(book);
     renderBookmarks(book);
     showToast('已添加书签');
   });
+
+  // Export notes to Markdown
+  if (dom.btnExportNotes) {
+    dom.btnExportNotes.addEventListener('click', () => {
+      const book = getActiveBook();
+      if (!book || !(book.bookmarks || []).length) {
+        showToast('当前书籍暂无书签或划线笔记');
+        return;
+      }
+      const lines = [`# ${book.title}`, '', `> 作者：${book.author || '未知'}`, ''];
+      book.bookmarks.forEach((bm) => {
+        const tag = bm.kind === 'highlight' ? '划线' : '书签';
+        lines.push(`- **[${tag}] ${bm.chapterTitle} (${bm.label})**：${bm.snippet}`);
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${book.title}-笔记.md`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('已导出 Markdown 笔记');
+    });
+  }
+
+  // Full-book search
+  if (dom.bookFulltextInput && dom.searchResultList) {
+    let searchTimer = null;
+    dom.bookFulltextInput.addEventListener('input', (e) => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        const q = (e.target.value || '').trim().toLowerCase();
+        dom.searchResultList.innerHTML = '';
+        const book = getActiveBook();
+        if (!q || !book || book.type !== 'tts') return;
+        const matches = [];
+        for (let ci = 0; ci < book.chapters.length && matches.length < 40; ci++) {
+          const ch = book.chapters[ci];
+          const { allSentences } = splitIntoParagraphsAndSentences(ch.content || '');
+          for (let si = 0; si < allSentences.length && matches.length < 40; si++) {
+            if (allSentences[si].toLowerCase().includes(q)) {
+              matches.push({ ci, si, chapterTitle: ch.title, text: allSentences[si] });
+            }
+          }
+        }
+        if (!matches.length) {
+          const empty = document.createElement('li');
+          empty.className = 'hint-text';
+          empty.textContent = '未找到匹配内容';
+          dom.searchResultList.appendChild(empty);
+          return;
+        }
+        matches.forEach((m) => {
+          const li = document.createElement('li');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'search-result-item';
+          const meta = document.createElement('div');
+          meta.className = 'search-result-meta';
+          meta.textContent = `${m.chapterTitle} · 第 ${m.si + 1} 句`;
+          const body = document.createElement('div');
+          body.textContent = m.text;
+          btn.append(meta, body);
+          btn.addEventListener('click', async () => {
+            book.progress.chapterIndex = m.ci;
+            book.progress.sentenceIndex = m.si;
+            await loadChapter(book, m.ci, false);
+            highlightSentence(m.si, true, m.ci);
+            closeMobileDrawers();
+          });
+          li.appendChild(btn);
+          dom.searchResultList.appendChild(li);
+        });
+      }, 220);
+    });
+  }
+
+  // Helper: call Worker /v1/ai/assist
+  const callAiAssist = async (mode, text, context = '') => {
+    const book = getActiveBook();
+    const ch = book?.chapters?.[book.progress?.chapterIndex || 0];
+    const base = CF_TTS_ENDPOINT.replace(/\/v1\/audio\/speech$/, '');
+    const headers = { 'Content-Type': 'application/json' };
+    if (state.appAccessToken) headers['X-App-Token'] = state.appAccessToken;
+    if (state.geminiApiKey) headers['X-Gemini-Api-Key'] = state.geminiApiKey;
+    dom.aiAssistModal.hidden = false;
+    dom.aiOutputBox.textContent = '正在分析…';
+    try {
+      const resp = await fetch(`${base}/v1/ai/assist`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mode,
+          text,
+          context,
+          bookTitle: book?.title || '',
+          chapterTitle: ch?.title || ''
+        })
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.ok) {
+        dom.aiOutputBox.textContent = data.error || data.message || `请求失败 (HTTP ${resp.status})`;
+        return;
+      }
+      dom.aiOutputBox.textContent = data.result;
+    } catch (err) {
+      dom.aiOutputBox.textContent = `网络错误：${err.message}`;
+    }
+  };
+
+  if (dom.btnAiAssist && dom.aiAssistModal) {
+    dom.btnAiAssist.addEventListener('click', () => {
+      dom.aiAssistModal.hidden = false;
+      dom.aiOutputBox.textContent = '选择上方功能开始分析';
+    });
+    document.getElementById('btn-close-ai-assist')?.addEventListener('click', () => {
+      dom.aiAssistModal.hidden = true;
+    });
+    dom.aiAssistModal.addEventListener('click', (e) => {
+      if (e.target === dom.aiAssistModal) dom.aiAssistModal.hidden = true;
+    });
+    document.getElementById('btn-ai-summary')?.addEventListener('click', () => {
+      const book = getActiveBook();
+      const ch = book?.chapters?.[book.progress?.chapterIndex || 0];
+      if (ch?.content) callAiAssist('summary', ch.content);
+    });
+    document.getElementById('btn-ai-recap')?.addEventListener('click', () => {
+      const book = getActiveBook();
+      if (!book) return;
+      const idx = book.progress?.sentenceIndex || 0;
+      const readText = state.sentences.slice(Math.max(0, idx - 25), idx + 1).join('\n');
+      callAiAssist('recap', readText || book.chapters[book.progress.chapterIndex || 0]?.content || '');
+    });
+  }
+
+  // Selection floating toolbar: 划线笔记 & AI 释义
+  const hideSelectionBar = () => {
+    if (dom.selectionToolbar) dom.selectionToolbar.hidden = true;
+    state.selectedHighlight = null;
+  };
+  document.addEventListener('selectionchange', () => {
+    if (!dom.selectionToolbar || !dom.readerContent) return;
+    const sel = window.getSelection();
+    const txt = sel ? sel.toString().trim() : '';
+    if (!txt || txt.length > 500 || !sel.rangeCount) {
+      hideSelectionBar();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!dom.readerContent.contains(range.commonAncestorContainer)) {
+      hideSelectionBar();
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    const anchorEl = range.startContainer.nodeType === 1
+      ? range.startContainer
+      : range.startContainer.parentElement;
+    const sentEl = anchorEl?.closest?.('.sentence');
+    state.selectedHighlight = {
+      text: txt,
+      chapterIndex: sentEl ? Number(sentEl.dataset.chapterIndex) : (getActiveBook()?.progress?.chapterIndex || 0),
+      sentenceIndex: sentEl ? Number(sentEl.dataset.index) : (getActiveBook()?.progress?.sentenceIndex || 0),
+      context: sentEl?.textContent || ''
+    };
+    const left = Math.max(12, Math.min(window.innerWidth - 180, rect.left + rect.width / 2 - 80));
+    const top = Math.max(66, rect.top - 44);
+    dom.selectionToolbar.style.left = `${left}px`;
+    dom.selectionToolbar.style.top = `${top}px`;
+    dom.selectionToolbar.hidden = false;
+  });
+
+  document.getElementById('btn-sel-highlight')?.addEventListener('click', async () => {
+    const info = state.selectedHighlight;
+    const book = getActiveBook();
+    if (!info || !book) return;
+    const ch = book.chapters[info.chapterIndex];
+    book.bookmarks = book.bookmarks || [];
+    book.bookmarks.unshift({
+      kind: 'highlight',
+      chapterIndex: info.chapterIndex,
+      chapterTitle: ch?.title || '',
+      sentenceIndex: info.sentenceIndex,
+      label: `第 ${info.sentenceIndex + 1} 句`,
+      snippet: info.text
+    });
+    await dbPutBookMeta(book);
+    renderBookmarks(book);
+    const el = dom.readerContent.querySelector(
+      `.sentence[data-chapter-index="${info.chapterIndex}"][data-index="${info.sentenceIndex}"]`
+    );
+    if (el) el.classList.add('is-highlighted');
+    window.getSelection()?.removeAllRanges();
+    hideSelectionBar();
+    showToast('已保存划线笔记');
+  });
+
+  document.getElementById('btn-sel-define')?.addEventListener('click', () => {
+    const info = state.selectedHighlight;
+    if (!info) return;
+    window.getSelection()?.removeAllRanges();
+    hideSelectionBar();
+    callAiAssist('define', info.text, info.context);
+  });
+
+  // Helper: pick active voiceId for caching/export
+  const resolveVoiceForSentence = (text) => {
+    if (state.selectedVoiceURI.startsWith('ai-free:')) {
+      let v = state.selectedVoiceURI.replace('ai-free:', '');
+      if (!v.startsWith('fish:') && !v.startsWith('gemini:') && /[\u4e00-\u9fa5]/.test(text) && v.startsWith('en-') && !v.includes('Multilingual')) {
+        v = EN_MALE_VOICES.has(v) ? 'en-US-AndrewMultilingualNeural' : 'en-US-AvaMultilingualNeural';
+      }
+      return v;
+    }
+    const hasZh = /[\u4e00-\u9fa5]/.test(text);
+    const hasEn = /[a-zA-Z]/.test(text);
+    if (GEMINI_TTS_ENDPOINT && Date.now() >= state.geminiFallbackUntil) return 'gemini:Kore';
+    return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
+  };
+
+  // Offline cache current chapter (serial to avoid rate-limit storms)
+  if (dom.btnCacheChapter) {
+    dom.btnCacheChapter.addEventListener('click', async () => {
+      if (state.cachingChapter) {
+        state.cacheAbortController?.abort();
+        state.cachingChapter = false;
+        dom.cacheChapterLabel.textContent = '缓存本章';
+        showToast('已取消缓存');
+        return;
+      }
+      const book = getActiveBook();
+      if (!book || book.type !== 'tts' || !state.sentences.length) return;
+      state.cachingChapter = true;
+      const ac = new AbortController();
+      state.cacheAbortController = ac;
+      const chIdx = book.progress.chapterIndex || 0;
+      const total = state.sentences.length;
+      let done = 0;
+      for (const s of state.sentences) {
+        if (ac.signal.aborted) break;
+        dom.cacheChapterLabel.textContent = `${done}/${total}`;
+        try {
+          await fetchFreeAiTTSBuffer(s, resolveVoiceForSentence(s), ac.signal, {
+            bookId: book.id,
+            chapterIndex: chIdx
+          });
+          done += 1;
+        } catch {
+          if (ac.signal.aborted) break;
+          showToast(`缓存中断（已完成 ${done}/${total}）`);
+          break;
+        }
+      }
+      state.cachingChapter = false;
+      state.cacheAbortController = null;
+      dom.cacheChapterLabel.textContent = done === total ? '已缓存' : '缓存本章';
+      if (done === total) showToast(`本章 ${total} 句已离线缓存`);
+    });
+  }
+
+  // Export current chapter as WAV audiobook file
+  if (dom.btnExportChapter) {
+    dom.btnExportChapter.addEventListener('click', async () => {
+      const book = getActiveBook();
+      if (!book || book.type !== 'tts' || !state.sentences.length) return;
+      const chIdx = book.progress.chapterIndex || 0;
+      const ch = book.chapters[chIdx];
+      const ctx = ensureAudioContext();
+      if (!ctx) {
+        showToast('当前浏览器不支持音频解码导出');
+        return;
+      }
+      showToast(`正在合成并导出《${ch.title}》…`);
+      const decodedList = [];
+      try {
+        for (let i = 0; i < state.sentences.length; i++) {
+          const s = state.sentences[i];
+          const buf = await fetchFreeAiTTSBuffer(s, resolveVoiceForSentence(s), null, {
+            bookId: book.id,
+            chapterIndex: chIdx
+          });
+          decodedList.push(await ctx.decodeAudioData(buf.slice(0)));
+        }
+        const wavBlob = mergeAudioBuffersToWav(decodedList, 24000, 220);
+        const url = URL.createObjectURL(wavBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${book.title}-${ch.title}.wav`.replace(/[/\\:*?"<>|]/g, '_');
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast('章节 WAV 音频已导出');
+      } catch (err) {
+        showToast(`导出失败：${err.message || '请稍后重试'}`);
+      }
+    });
+  }
+
+  // Jump back to active sentence
+  if (dom.btnJumpCurrent) {
+    dom.btnJumpCurrent.addEventListener('click', () => {
+      const book = getActiveBook();
+      if (book?.type === 'tts') {
+        highlightSentence(book.progress.sentenceIndex || 0, true, book.progress.chapterIndex || 0);
+        dom.btnJumpCurrent.hidden = true;
+      }
+    });
+  }
+
+  // Settings & Sync Modal
+  const refreshCacheStats = async () => {
+    const el = document.getElementById('tts-cache-stats');
+    if (!el) return;
+    const stats = await dbGetTtsCacheStats();
+    const mb = (stats.totalBytes / (1024 * 1024)).toFixed(1);
+    el.textContent = `已缓存 ${stats.count} 条 · ${mb} MB`;
+  };
+
+  const renderCleanupRules = () => {
+    const list = document.getElementById('cleanup-rule-list');
+    if (!list) return;
+    list.innerHTML = '';
+    const rules = state.cleanupConfig.rules || [];
+    if (!rules.length) {
+      const empty = document.createElement('li');
+      empty.className = 'hint-text';
+      empty.textContent = '暂无自定义替换规则';
+      list.appendChild(empty);
+      return;
+    }
+    rules.forEach((r, idx) => {
+      const li = document.createElement('li');
+      li.className = 'cleanup-rule-item';
+      const label = document.createElement('span');
+      label.textContent = `${r.isRegex ? '[正则] ' : ''}${r.pattern} → ${r.replacement || '(删除)'}`;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ghost-btn';
+      del.textContent = '删除';
+      del.addEventListener('click', () => {
+        state.cleanupConfig.rules.splice(idx, 1);
+        state.ttsPrefetchCache.clear();
+        saveSettings();
+        renderCleanupRules();
+      });
+      li.append(label, del);
+      list.appendChild(li);
+    });
+  };
+
+  const syncSettingsModalUI = () => {
+    document.getElementById('chk-skip-urls').checked = Boolean(state.cleanupConfig.skipUrls);
+    document.getElementById('chk-skip-footnotes').checked = Boolean(state.cleanupConfig.skipFootnotes);
+    document.getElementById('chk-skip-decorators').checked = Boolean(state.cleanupConfig.skipDecorators);
+    document.getElementById('chk-voice-boost').checked = Boolean(state.voiceBoost);
+    document.getElementById('chk-skip-silence').checked = Boolean(state.skipSilence);
+    document.getElementById('select-skip-seconds').value = String(state.skipSeconds || 15);
+    document.getElementById('webdav-url').value = state.webdav.url || '';
+    document.getElementById('webdav-user').value = state.webdav.user || '';
+    document.getElementById('webdav-pass').value = state.webdav.pass || '';
+    document.getElementById('setting-app-token').value = state.appAccessToken || '';
+    document.getElementById('setting-gemini-key').value = state.geminiApiKey || '';
+    document.getElementById('setting-fish-key').value = state.fishApiKey || '';
+    renderCleanupRules();
+    refreshCacheStats();
+  };
+
+  if (dom.btnOpenSettings && dom.settingsModal) {
+    dom.btnOpenSettings.addEventListener('click', () => {
+      syncSettingsModalUI();
+      dom.settingsModal.hidden = false;
+    });
+    document.getElementById('btn-close-settings')?.addEventListener('click', () => {
+      dom.settingsModal.hidden = true;
+    });
+    dom.settingsModal.addEventListener('click', (e) => {
+      if (e.target === dom.settingsModal) dom.settingsModal.hidden = true;
+    });
+    document.querySelectorAll('.settings-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.stab;
+        document.querySelectorAll('.settings-tab').forEach((b) => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('.settings-pane').forEach((p) => p.classList.toggle('active', p.id === `spane-${target}`));
+        if (target === 'audio') refreshCacheStats();
+      });
+    });
+
+    // Export / Import JSON backup
+    document.getElementById('btn-export-backup')?.addEventListener('click', () => {
+      const payload = buildBackupPayload(state.books, {
+        theme: state.theme,
+        speed: state.speed,
+        volume: state.volume,
+        fontSize: state.fontSize,
+        cleanupConfig: state.cleanupConfig,
+        voiceBoost: state.voiceBoost,
+        skipSilence: state.skipSilence,
+        skipSeconds: state.skipSeconds
+      });
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `moyun-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('已导出 JSON 备份');
+    });
+
+    const backupInput = document.getElementById('backup-file-input');
+    document.getElementById('btn-import-backup')?.addEventListener('click', () => backupInput?.click());
+    backupInput?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const remote = JSON.parse(await file.text());
+        const merged = mergeBackupPayload(state.books, remote);
+        for (const b of merged.books) {
+          if (b.type !== 'audio') await dbPutBook(b);
+        }
+        state.books = await dbGetAllBooks();
+        renderLibrary();
+        showToast(`已恢复（新增 ${merged.addedCount}，更新 ${merged.updatedCount}）`);
+      } catch (err) {
+        showToast(`恢复失败：${err.message}`);
+      }
+    });
+
+    // WebDAV Sync
+    const saveWebDavFields = () => {
+      state.webdav = {
+        url: document.getElementById('webdav-url').value.trim(),
+        user: document.getElementById('webdav-user').value.trim(),
+        pass: document.getElementById('webdav-pass').value
+      };
+      saveSettings();
+    };
+    const proxyBase = CF_TTS_ENDPOINT.replace(/\/v1\/audio\/speech$/, '');
+    document.getElementById('btn-webdav-save')?.addEventListener('click', () => {
+      saveWebDavFields();
+      showToast('WebDAV 配置已保存');
+    });
+    document.getElementById('btn-webdav-push')?.addEventListener('click', async () => {
+      saveWebDavFields();
+      if (!state.webdav.url) {
+        showToast('请先填写 WebDAV 文件 URL');
+        return;
+      }
+      try {
+        const payload = buildBackupPayload(state.books, {
+          theme: state.theme,
+          speed: state.speed,
+          fontSize: state.fontSize,
+          cleanupConfig: state.cleanupConfig
+        });
+        const resp = await webdavRequest({
+          url: state.webdav.url,
+          username: state.webdav.user,
+          password: state.webdav.pass,
+          method: 'PUT',
+          body: JSON.stringify(payload),
+          proxyBase,
+          appToken: state.appAccessToken
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        showToast('WebDAV 上传同步成功');
+      } catch (err) {
+        showToast(`上传失败：${err.message}`);
+      }
+    });
+    document.getElementById('btn-webdav-pull')?.addEventListener('click', async () => {
+      saveWebDavFields();
+      if (!state.webdav.url) {
+        showToast('请先填写 WebDAV 文件 URL');
+        return;
+      }
+      try {
+        const resp = await webdavRequest({
+          url: state.webdav.url,
+          username: state.webdav.user,
+          password: state.webdav.pass,
+          method: 'GET',
+          proxyBase,
+          appToken: state.appAccessToken
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const remote = await resp.json();
+        const merged = mergeBackupPayload(state.books, remote);
+        for (const b of merged.books) {
+          if (b.type !== 'audio') await dbPutBook(b);
+        }
+        state.books = await dbGetAllBooks();
+        renderLibrary();
+        showToast(`同步合并完成（新增 ${merged.addedCount}，更新 ${merged.updatedCount}）`);
+      } catch (err) {
+        showToast(`拉取失败：${err.message}`);
+      }
+    });
+
+    // Cleanup rules
+    ['chk-skip-urls', 'chk-skip-footnotes', 'chk-skip-decorators'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('change', () => {
+        state.cleanupConfig.skipUrls = document.getElementById('chk-skip-urls').checked;
+        state.cleanupConfig.skipFootnotes = document.getElementById('chk-skip-footnotes').checked;
+        state.cleanupConfig.skipDecorators = document.getElementById('chk-skip-decorators').checked;
+        state.ttsPrefetchCache.clear();
+        saveSettings();
+      });
+    });
+    document.getElementById('btn-add-rule')?.addEventListener('click', () => {
+      const pattern = document.getElementById('rule-pattern').value.trim();
+      const replacement = document.getElementById('rule-replacement').value;
+      const isRegex = document.getElementById('rule-is-regex').checked;
+      if (!pattern) return;
+      if (isRegex) {
+        try { new RegExp(pattern); } catch {
+          showToast('正则表达式语法无效');
+          return;
+        }
+      }
+      state.cleanupConfig.rules.push({ enabled: true, pattern, replacement, isRegex });
+      document.getElementById('rule-pattern').value = '';
+      document.getElementById('rule-replacement').value = '';
+      state.ttsPrefetchCache.clear();
+      saveSettings();
+      renderCleanupRules();
+    });
+
+    // Audio & Offline
+    document.getElementById('chk-voice-boost')?.addEventListener('change', (e) => {
+      state.voiceBoost = e.target.checked;
+      if (state.voiceBoostChain) state.voiceBoostChain.setEnabled(state.voiceBoost);
+      saveSettings();
+    });
+    document.getElementById('chk-skip-silence')?.addEventListener('change', (e) => {
+      state.skipSilence = e.target.checked;
+      saveSettings();
+    });
+    document.getElementById('select-skip-seconds')?.addEventListener('change', (e) => {
+      state.skipSeconds = Number(e.target.value) || 15;
+      saveSettings();
+    });
+    document.getElementById('btn-clear-tts-cache')?.addEventListener('click', async () => {
+      await dbClearTtsCache();
+      state.ttsPrefetchCache.clear();
+      await refreshCacheStats();
+      showToast('已清空离线语音缓存');
+    });
+
+    // Security & Keys
+    document.getElementById('btn-save-security')?.addEventListener('click', () => {
+      state.appAccessToken = document.getElementById('setting-app-token').value.trim();
+      state.geminiApiKey = document.getElementById('setting-gemini-key').value.trim();
+      state.fishApiKey = document.getElementById('setting-fish-key').value.trim();
+      saveSettings();
+      dom.settingsModal.hidden = true;
+      showToast('已保存口令与密钥配置');
+    });
+  }
 
   // Import modal
   const openImport = () => {
@@ -2597,14 +3389,29 @@ function wireEvents() {
         if (!state.isPlaying && book.progress.chapterIndex !== visibleIdx) {
           book.progress.chapterIndex = visibleIdx;
           book.progress.sentenceIndex = 0;
+          book.progress.updatedAt = Date.now();
           const loaded = state.loadedChapters.get(visibleIdx);
           if (loaded) state.sentences = loaded;
           updateTTSProgressUI(0, state.sentences.length);
           clearTimeout(state.scrollSaveTimer);
           state.scrollSaveTimer = setTimeout(() => {
             renderLibrary();
-            dbPutBook(book);
+            dbSaveProgress(book.id, book.progress);
           }, 300);
+        }
+
+        // 长书 DOM 窗口回收 + 「回到当前句」浮动胶囊
+        pruneDistantChapterBlocks();
+        if (dom.btnJumpCurrent) {
+          const activeEl = dom.readerContent.querySelector('.sentence.active');
+          if (activeEl) {
+            const ar = activeEl.getBoundingClientRect();
+            const vr = dom.readerView.getBoundingClientRect();
+            const outOfView = ar.bottom < vr.top + 40 || ar.top > vr.bottom - 40;
+            dom.btnJumpCurrent.hidden = !outOfView;
+          } else {
+            dom.btnJumpCurrent.hidden = true;
+          }
         }
       });
     }, { passive: true });
@@ -2673,23 +3480,34 @@ async function init() {
     setTimeout(populateVoices, 1200);
   }
 
-  let books = await dbGetAllBooks();
-  if (!books.length) {
-    for (const sample of SAMPLE_BOOKS) {
-      await dbPutBook(sample);
+  wireEvents();
+
+  let books = [];
+  try {
+    books = await Promise.race([
+      dbGetAllBooks(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('DB_UPGRADE_BLOCKED')), 4000))
+    ]);
+    if (!books.length) {
+      for (const sample of SAMPLE_BOOKS) {
+        await dbPutBook(sample);
+      }
+      books = [...SAMPLE_BOOKS];
+    }
+  } catch (err) {
+    if (err?.message === 'DB_UPGRADE_BLOCKED') {
+      showToast('检测到旧标签页占用书库，已先加载默认书籍；关闭旧标签后刷新即可同步');
     }
     books = [...SAMPLE_BOOKS];
   }
   state.books = books;
-
-  wireEvents();
 
   const initialId =
     state.books.find((b) => b.id === state.activeBookId)?.id || state.books[0]?.id || null;
   await selectBook(initialId, false);
 
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js?v=20').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=21').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
