@@ -10,7 +10,7 @@ import {
 } from '../src/parser.js';
 import { parseEpub } from '../src/epub.js';
 import { buildBackupPayload, mergeBackupPayload } from '../src/sync.js';
-import { encodePcmToWav } from '../src/audio-fx.js';
+import { encodePcmToWav, normalizeAudioBuffer } from '../src/audio-fx.js';
 
 /** Helper: build a minimal valid uncompressed (method=0) ZIP ArrayBuffer */
 function buildStoredZip(files) {
@@ -267,4 +267,27 @@ test('encodePcmToWav produces valid RIFF WAVE header and expected byte size', ()
   assert.equal(String.fromCharCode(dv.getUint8(8), dv.getUint8(9), dv.getUint8(10), dv.getUint8(11)), 'WAVE');
   assert.equal(dv.getUint32(24, true), 24000);
   assert.equal(dv.getUint16(34, true), 16);
+});
+
+test('normalizeAudioBuffer lifts quiet audio (-27.5 dBFS) toward target without clipping', () => {
+  const len = 4000;
+  const quiet = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    quiet[i] = 0.06 * Math.sin((2 * Math.PI * 440 * i) / 24000); // RMS ~0.0424 (-27.45 dBFS)
+  }
+  const fakeBuffer = {
+    numberOfChannels: 1,
+    getChannelData: () => quiet
+  };
+  const gain = normalizeAudioBuffer(fakeBuffer, 0.15, 4.5);
+  assert.ok(gain > 3.0 && gain <= 4.5, `expected gain 3..4.5, got ${gain}`);
+  let sumSq = 0;
+  let peak = 0;
+  for (let i = 0; i < len; i++) {
+    sumSq += quiet[i] * quiet[i];
+    peak = Math.max(peak, Math.abs(quiet[i]));
+  }
+  const newRms = Math.sqrt(sumSq / len);
+  assert.ok(newRms > 0.13 && newRms < 0.17, `expected RMS ~0.15, got ${newRms}`);
+  assert.ok(peak <= 0.98, `expected no clipping, got peak ${peak}`);
 });

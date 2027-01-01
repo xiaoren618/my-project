@@ -97,7 +97,15 @@ final class WebBridgeCoordinator: NSObject, WKScriptMessageHandler {
                 let rate = Float((body["rate"] as? NSNumber)?.doubleValue ?? 1.0)
                 let volume = Float((body["volume"] as? NSNumber)?.doubleValue ?? 1.0)
                 let sessionId = (body["sessionId"] as? NSNumber)?.intValue ?? 0
-                NativeAudioPlayer.shared.playBase64Audio(base64, rate: rate, volume: volume, sessionId: sessionId)
+                let voiceBoost = body["voiceBoost"] as? Bool
+                NativeAudioPlayer.shared.playBase64Audio(base64, rate: rate, volume: volume, sessionId: sessionId, voiceBoost: voiceBoost)
+            case "setNativeVoiceBoost":
+                let enabled = body["enabled"] as? Bool ?? false
+                NativeAudioPlayer.shared.setVoiceBoost(enabled)
+            case "shareFileBase64":
+                let rawName = body["filename"] as? String ?? "moyun-export.bin"
+                let base64 = body["base64"] as? String ?? ""
+                self.presentShareSheet(filename: rawName, base64: base64)
             case "speakNativeText":
                 let text = body["text"] as? String ?? ""
                 let lang = body["lang"] as? String ?? "zh-CN"
@@ -180,6 +188,43 @@ final class WebBridgeCoordinator: NSObject, WKScriptMessageHandler {
         else { return }
         let js = "window.__moyunNativeAudioEvent && window.__moyunNativeAudioEvent(\(json));"
         webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    @MainActor
+    private func presentShareSheet(filename: String, base64: String) {
+        guard let data = Data(base64Encoded: base64), !data.isEmpty else { return }
+        let safeName = filename
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+        let targetName = safeName.isEmpty ? "moyun-export.bin" : safeName
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(targetName)
+        do {
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            NSLog("MoYunAudio share write failed: %@", error.localizedDescription)
+            return
+        }
+
+        let presenter: UIViewController? = {
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first(where: { $0.activationState == .foregroundActive }),
+               let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController {
+                var top = root
+                while let next = top.presentedViewController {
+                    top = next
+                }
+                return top
+            }
+            return nil
+        }()
+        guard let vc = presenter else { return }
+        let activity = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        if let pop = activity.popoverPresentationController {
+            pop.sourceView = vc.view
+            pop.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 1, height: 1)
+            pop.permittedArrowDirections = []
+        }
+        vc.present(activity, animated: true)
     }
 }
 

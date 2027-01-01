@@ -11,9 +11,14 @@ final class NativeAudioPlayer: NSObject {
     private let synthesizer = AVSpeechSynthesizer()
     private var currentSessionId: Int = 0
     private var isSpeakingNative = false
+    private var voiceBoostEnabled = false
 
     var isActive: Bool {
         (audioPlayer?.isPlaying == true) || isSpeakingNative || synthesizer.isSpeaking
+    }
+
+    func setVoiceBoost(_ enabled: Bool) {
+        voiceBoostEnabled = enabled
     }
 
     private override init() {
@@ -21,12 +26,15 @@ final class NativeAudioPlayer: NSObject {
         synthesizer.delegate = self
     }
 
-    func playBase64Audio(_ base64: String, rate: Float, volume: Float, sessionId: Int) {
+    func playBase64Audio(_ base64: String, rate: Float, volume: Float, sessionId: Int, voiceBoost: Bool? = nil) {
         stopInternal()
         currentSessionId = sessionId
+        if let voiceBoost {
+            voiceBoostEnabled = voiceBoost
+        }
         AudioSessionManager.shared.activate()
 
-        guard let data = Data(base64Encoded: base64), data.count >= 64 else {
+        guard let rawData = Data(base64Encoded: base64), rawData.count >= 64 else {
             onEvent?([
                 "type": "error",
                 "sessionId": sessionId,
@@ -35,8 +43,11 @@ final class NativeAudioPlayer: NSObject {
             return
         }
 
+        let targetRms: Float = voiceBoostEnabled ? 0.19 : 0.15
+        let preparedData = normalizeAudioDataIfPossible(rawData, targetRms: targetRms, maxGain: 4.5) ?? rawData
+
         do {
-            let player = try AVAudioPlayer(data: data)
+            let player = try AVAudioPlayer(data: preparedData)
             player.delegate = self
             player.enableRate = true
             player.rate = max(0.5, min(2.0, rate))
@@ -45,7 +56,7 @@ final class NativeAudioPlayer: NSObject {
             audioPlayer = player
 
             if player.play() {
-                NSLog("MoYunAudio playBase64Audio started session=%d duration=%.2f bytes=%d", sessionId, player.duration, data.count)
+                NSLog("MoYunAudio playBase64Audio started session=%d duration=%.2f rawBytes=%d outBytes=%d boost=%d", sessionId, player.duration, rawData.count, preparedData.count, voiceBoostEnabled ? 1 : 0)
                 onEvent?([
                     "type": "started",
                     "sessionId": sessionId,
@@ -69,6 +80,112 @@ final class NativeAudioPlayer: NSObject {
                 "message": error.localizedDescription
             ])
         }
+    }
+
+    private func normalizeAudioDataIfPossible(_ data: Data, targetRms: Float, maxGain: Float) -> Data? {
+        let ext = isWavData(data) ? "wav" : "mp3"
+        let tmpURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moyun-norm-\(UUID().uuidString).\(ext)")
+        defer { try? FileManager.default.removeItem(at: tmpURL) }
+
+        do {
+            try data.write(to: tmpURL, options: .atomic)
+            let audioFile = try AVAudioFile(forReading: tmpURL)
+            let format = audioFile.processingFormat
+            let frameCount = AVAudioFrameCount(audioFile.length)
+            guard frameCount > 0, frameCount < 24_000 * 60 * 3 else { return nil }
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return nil }
+            try audioFile.read(into: buffer)
+            guard let channelData = buffer.floatChannelData else { return nil }
+
+            let channels = Int(format.channelCount)
+            let frames = Int(buffer.frameLength)
+            guard channels > 0, frames > 100 else { return nil }
+
+            var sumSq: Double = 0
+            var activeCount: Int = 0
+            for ch in 0..<channels {
+                let ptr = channelData[ch]
+                for i in 0..<frames {
+                    let v = ptr[i]
+                    let a = abs(v)
+                    if a > 0.004 {
+                        sumSq += Double(a * a)
+                        activeCount += 1
+                    }
+                }
+            }
+            guard activeCount > 100 else { return nil }
+            let activeRms = Float(sqrt(sumSq / Double(activeCount)))
+            guard activeRms > 0.001 else { return nil }
+
+            let gain = max(0.85, min(maxGain, targetRms / activeRms))
+            if abs(gain - 1.0) < 0.08 {
+                NSLog("MoYunAudio loudness ok rms=%.4f gain=1.00", activeRms)
+                return nil
+            }
+            NSLog("MoYunAudio loudness normalized rms=%.4f -> target=%.4f gain=%.2fx", activeRms, targetRms, gain)
+
+            let knee: Float = 0.88
+            let headroom: Float = 0.08
+            var pcm = Data(capacity: frames * channels * 2)
+            for i in 0..<frames {
+                for ch in 0..<channels {
+                    var s = channelData[ch][i] * gain
+                    let a = abs(s)
+                    if a > knee {
+                        let sign: Float = s < 0 ? -1.0 : 1.0
+                        s = sign * (knee + headroom * tanh((a - knee) / headroom))
+                    }
+                    let clamped = max(-0.98, min(0.98, s))
+                    var intSample = Int16(clamped * 32767.0).littleEndian
+                    withUnsafeBytes(of: &intSample) { pcm.append(contentsOf: $0) }
+                }
+            }
+            return buildWavData(pcm: pcm, sampleRate: UInt32(format.sampleRate), channels: UInt16(channels), bitsPerSample: 16)
+        } catch {
+            NSLog("MoYunAudio normalize skipped: %@", error.localizedDescription)
+            return nil
+        }
+    }
+
+    private func isWavData(_ data: Data) -> Bool {
+        guard data.count >= 12 else { return false }
+        let riff = String(bytes: data.prefix(4), encoding: .ascii)
+        let wave = String(bytes: data.subdata(in: 8..<12), encoding: .ascii)
+        return riff == "RIFF" && wave == "WAVE"
+    }
+
+    private func buildWavData(pcm: Data, sampleRate: UInt32, channels: UInt16, bitsPerSample: UInt16) -> Data {
+        let blockAlign = channels * (bitsPerSample / 8)
+        let byteRate = sampleRate * UInt32(blockAlign)
+        let dataSize = UInt32(pcm.count)
+        var out = Data(capacity: 44 + pcm.count)
+
+        func appendU32(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+        func appendU16(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
+        }
+
+        out.append(contentsOf: "RIFF".utf8)
+        appendU32(36 + dataSize)
+        out.append(contentsOf: "WAVE".utf8)
+        out.append(contentsOf: "fmt ".utf8)
+        appendU32(16)
+        appendU16(1)
+        appendU16(channels)
+        appendU32(sampleRate)
+        appendU32(byteRate)
+        appendU16(blockAlign)
+        appendU16(bitsPerSample)
+        out.append(contentsOf: "data".utf8)
+        appendU32(dataSize)
+        out.append(pcm)
+        return out
     }
 
     func speakText(_ text: String, lang: String, rate: Float, volume: Float, sessionId: Int) {

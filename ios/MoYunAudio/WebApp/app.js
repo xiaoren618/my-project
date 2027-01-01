@@ -27,7 +27,7 @@ import {
   splitIntoParagraphsAndSentences
 } from './src/parser.js';
 import { buildBackupPayload, mergeBackupPayload, webdavRequest } from './src/sync.js';
-import { createVoiceBoostChain, mergeAudioBuffersToWav } from './src/audio-fx.js';
+import { createVoiceBoostChain, encodePcmToWav, mergeAudioBuffersToWav, normalizeAudioBuffer } from './src/audio-fx.js';
 
 const STORAGE_KEY_SETTINGS = 'moyun_settings_v1';
 
@@ -1676,6 +1676,26 @@ function startSentenceProgressAnim(chapterIdx, index, durationSec) {
   state.sentProgressRaf = requestAnimationFrame(tick);
 }
 
+async function downloadOrShareBlob(blob, filename) {
+  const safeName = String(filename || 'moyun-export').replace(/[/\\:*?"<>|]/g, '_');
+  const nativeBridge = getNativeIosBridge();
+  if (nativeBridge) {
+    const ab = await blob.arrayBuffer();
+    nativeBridge.postMessage({
+      type: 'shareFileBase64',
+      filename: safeName,
+      base64: arrayBufferToBase64(ab)
+    });
+    return;
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = safeName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate = 1.0, mimeType = 'audio/mpeg') {
   if (!arrayBuffer || arrayBuffer.byteLength < 64) {
     const emptyErr = new Error('EMPTY_AUDIO_BUFFER');
@@ -1696,7 +1716,8 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
       base64,
       rate: playbackRate,
       volume: state.isMuted ? 0 : state.volume,
-      sessionId: currentSession
+      sessionId: currentSession,
+      voiceBoost: Boolean(state.voiceBoost)
     });
     return;
   }
@@ -1715,6 +1736,7 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
           shortErr.code = 'EMPTY_AUDIO';
           throw shortErr;
         }
+        normalizeAudioBuffer(decoded, state.voiceBoost ? 0.19 : 0.15, 4.5);
         if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
         stopActiveBufferSource();
         const src = ctx.createBufferSource();
@@ -1739,7 +1761,22 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
       }
     }
   }
-  const blobUrl = URL.createObjectURL(new Blob([arrayBuffer], { type: mimeType || 'audio/mpeg' }));
+  let outputBlob = new Blob([arrayBuffer], { type: mimeType || 'audio/mpeg' });
+  const normCtx = ensureAudioContext();
+  if (normCtx) {
+    try {
+      const decodedForEl = await normCtx.decodeAudioData(arrayBuffer.slice(0));
+      const gain = normalizeAudioBuffer(decodedForEl, state.voiceBoost ? 0.19 : 0.15, 4.5);
+      if (gain !== 1.0) {
+        const chData = [];
+        for (let ch = 0; ch < decodedForEl.numberOfChannels; ch++) {
+          chData.push(decodedForEl.getChannelData(ch));
+        }
+        outputBlob = new Blob([encodePcmToWav(chData, decodedForEl.sampleRate)], { type: 'audio/wav' });
+      }
+    } catch (_) {}
+  }
+  const blobUrl = URL.createObjectURL(outputBlob);
   state.ttsAudioEl.src = blobUrl;
   state.ttsAudioEl.volume = state.isMuted ? 0 : state.volume;
   state.ttsAudioEl.preservesPitch = true;
@@ -2737,12 +2774,7 @@ function wireEvents() {
         lines.push(`- **[${tag}] ${bm.chapterTitle} (${bm.label})**：${bm.snippet}`);
       });
       const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${book.title}-笔记.md`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadOrShareBlob(blob, `${book.title}-笔记.md`).catch(() => {});
       showToast('已导出 Markdown 笔记');
     });
   }
@@ -2937,7 +2969,6 @@ function wireEvents() {
     }
     const hasZh = /[\u4e00-\u9fa5]/.test(text);
     const hasEn = /[a-zA-Z]/.test(text);
-    if (GEMINI_TTS_ENDPOINT && Date.now() >= state.geminiFallbackUntil) return 'gemini:Kore';
     return !hasZh && hasEn ? 'en-US-AriaNeural' : 'zh-CN-XiaoxiaoNeural';
   };
 
@@ -3005,12 +3036,7 @@ function wireEvents() {
           decodedList.push(await ctx.decodeAudioData(buf.slice(0)));
         }
         const wavBlob = mergeAudioBuffersToWav(decodedList, 24000, 220);
-        const url = URL.createObjectURL(wavBlob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `${book.title}-${ch.title}.wav`.replace(/[/\\:*?"<>|]/g, '_');
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
+        await downloadOrShareBlob(wavBlob, `${book.title}-${ch.title}.wav`);
         showToast('章节 WAV 音频已导出');
       } catch (err) {
         showToast(`导出失败：${err.message || '请稍后重试'}`);
@@ -3120,12 +3146,7 @@ function wireEvents() {
         skipSeconds: state.skipSeconds
       });
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `moyun-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadOrShareBlob(blob, `moyun-backup-${new Date().toISOString().slice(0, 10)}.json`).catch(() => {});
       showToast('已导出 JSON 备份');
     });
 
@@ -3253,6 +3274,12 @@ function wireEvents() {
     document.getElementById('chk-voice-boost')?.addEventListener('change', (e) => {
       state.voiceBoost = e.target.checked;
       if (state.voiceBoostChain) state.voiceBoostChain.setEnabled(state.voiceBoost);
+      const nativeBridge = getNativeIosBridge();
+      if (nativeBridge) {
+        try {
+          nativeBridge.postMessage({ type: 'setNativeVoiceBoost', enabled: Boolean(state.voiceBoost) });
+        } catch (_) {}
+      }
       saveSettings();
     });
     document.getElementById('chk-skip-silence')?.addEventListener('change', (e) => {
@@ -3798,7 +3825,7 @@ async function init() {
 
   const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
   if ('serviceWorker' in navigator && !isCustomAppScheme) {
-    navigator.serviceWorker.register('./sw.js?v=24').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=25').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

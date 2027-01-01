@@ -75,6 +75,49 @@ export function encodePcmToWav(channels, sampleRate) {
   return buffer;
 }
 
+/**
+ * 对 AudioBuffer 进行原地有效响度均衡（RMS Normalization + tanh 软限幅防破音）
+ * 将偏轻音色（如 Fish · AD学姐 -27.6 dBFS）自动抬升至与晓晓一致（约 -16.5 dBFS）
+ */
+export function normalizeAudioBuffer(audioBuffer, targetRms = 0.15, maxGain = 4.5) {
+  if (!audioBuffer || typeof audioBuffer.numberOfChannels !== 'number') return 1.0;
+  const numCh = audioBuffer.numberOfChannels;
+  let sumSq = 0;
+  let activeCount = 0;
+
+  for (let ch = 0; ch < numCh; ch++) {
+    const data = audioBuffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i++) {
+      const a = Math.abs(data[i]);
+      if (a > 0.004) {
+        sumSq += a * a;
+        activeCount += 1;
+      }
+    }
+  }
+  if (activeCount < 100) return 1.0;
+  const activeRms = Math.sqrt(sumSq / activeCount);
+  if (activeRms < 0.001) return 1.0;
+
+  const gain = Math.max(0.85, Math.min(maxGain, targetRms / activeRms));
+  if (Math.abs(gain - 1.0) < 0.08) return 1.0;
+
+  const knee = 0.88;
+  const headroom = 0.08;
+  for (let ch = 0; ch < numCh; ch++) {
+    const data = audioBuffer.getChannelData(ch);
+    for (let i = 0; i < data.length; i++) {
+      let s = data[i] * gain;
+      const abs = Math.abs(s);
+      if (abs > knee) {
+        s = Math.sign(s) * (knee + headroom * Math.tanh((abs - knee) / headroom));
+      }
+      data[i] = Math.max(-0.98, Math.min(0.98, s));
+    }
+  }
+  return gain;
+}
+
 /** 合并多个 AudioBuffer（默认单声道输出，句间插入自然停顿）并导出为 WAV Blob */
 export function mergeAudioBuffersToWav(audioBuffers, targetSampleRate = 24000, gapMs = 220) {
   const gapFrames = Math.round((targetSampleRate * gapMs) / 1000);
