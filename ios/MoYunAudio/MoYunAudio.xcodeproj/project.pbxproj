@@ -22,11 +22,15 @@
 		823591EA92581D7B1554601B /* NativePlaybackStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8903E837254A3A8E2BF21356 /* NativePlaybackStore.swift */; };
 		8C8A6BAEC69710340DBA2669 /* WebApp in Resources */ = {isa = PBXBuildFile; fileRef = 036276EF25AA94721166705A /* WebApp */; };
 		93035E9E26B99051B80B8001 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8DA1D67AA56F45E83BF5B59B /* AVFoundation.framework */; };
+		9823E15F35853EC1303741C6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 64B26E507B41342BD180DC2B /* Assets.xcassets */; };
 		9A2B9911DD00C503B3403A97 /* MediaPlayer.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 614FC1059E29DD8706CFC3E4 /* MediaPlayer.framework */; };
 		9BF17E5F91923378D97363FB /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00AF13D36BA76C799FDB33BF /* AppDelegate.swift */; };
 		9F37C33780222697FECDDCEB /* MainSceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 492811631C4EF2461142B28A /* MainSceneDelegate.swift */; };
 		A0D44F9E91B38C1D1942EAE0 /* MediaPlayer.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 614FC1059E29DD8706CFC3E4 /* MediaPlayer.framework */; };
+		ADC4B24DA9DB10A49677FFAE /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 64B26E507B41342BD180DC2B /* Assets.xcassets */; };
 		B3AC25638C6385FD0352F32B /* WebAppBridgeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB0DD8D7631A8313A55A10D9 /* WebAppBridgeView.swift */; };
+		DC4DBF0B6CFD106B5DADAF61 /* NativeAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E385EAB1286B53FEFD2FD8 /* NativeAudioPlayer.swift */; };
+		E17EB2CCF9D1609946193CCA /* NativeAudioPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0E385EAB1286B53FEFD2FD8 /* NativeAudioPlayer.swift */; };
 		E9A84A2421546D545D19BFBC /* CarPlay.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 559AC07F7081C59163649A3A /* CarPlay.framework */; };
 		EA7813D54DF4719B458762BD /* NowPlayingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FF16A1D4242679F43185956 /* NowPlayingManager.swift */; };
 		EE807CEE22E07C932B53D8C3 /* MainSceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 492811631C4EF2461142B28A /* MainSceneDelegate.swift */; };
@@ -42,10 +46,12 @@
 		576F68D0D616DBEDB519CB43 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
 		614FC1059E29DD8706CFC3E4 /* MediaPlayer.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MediaPlayer.framework; path = System/Library/Frameworks/MediaPlayer.framework; sourceTree = SDKROOT; };
 		644A6140C906A5199479988C /* MoYunAudioCarPlaySim.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MoYunAudioCarPlaySim.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		64B26E507B41342BD180DC2B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		711C00EC5C29B6AFE01C0C7A /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
 		8903E837254A3A8E2BF21356 /* NativePlaybackStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePlaybackStore.swift; sourceTree = "<group>"; };
 		8DA1D67AA56F45E83BF5B59B /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
 		B502CE0B88F4CDEA9718B60D /* MoYunAudio.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MoYunAudio.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F0E385EAB1286B53FEFD2FD8 /* NativeAudioPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeAudioPlayer.swift; sourceTree = "<group>"; };
 		FB0DD8D7631A8313A55A10D9 /* WebAppBridgeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebAppBridgeView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -77,6 +83,7 @@
 		1B7203AC7930EBDD58F926A4 = {
 			isa = PBXGroup;
 			children = (
+				64B26E507B41342BD180DC2B /* Assets.xcassets */,
 				036276EF25AA94721166705A /* WebApp */,
 				6B0575271EF13F8631E15CF4 /* Sources */,
 				7A18CD6DD4722D0E0E217B4B /* Frameworks */,
@@ -91,6 +98,7 @@
 				4BEBC18279D4A776587A2BC6 /* AudioSessionManager.swift */,
 				576F68D0D616DBEDB519CB43 /* CarPlaySceneDelegate.swift */,
 				492811631C4EF2461142B28A /* MainSceneDelegate.swift */,
+				F0E385EAB1286B53FEFD2FD8 /* NativeAudioPlayer.swift */,
 				8903E837254A3A8E2BF21356 /* NativePlaybackStore.swift */,
 				3FF16A1D4242679F43185956 /* NowPlayingManager.swift */,
 				FB0DD8D7631A8313A55A10D9 /* WebAppBridgeView.swift */,
@@ -192,6 +200,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9823E15F35853EC1303741C6 /* Assets.xcassets in Resources */,
 				8C8A6BAEC69710340DBA2669 /* WebApp in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -200,6 +209,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ADC4B24DA9DB10A49677FFAE /* Assets.xcassets in Resources */,
 				674D037BFA06AC0E4C12AC7A /* WebApp in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -215,6 +225,7 @@
 				72D59550FBA5283433CA639C /* AudioSessionManager.swift in Sources */,
 				6576905834628B434C259B7C /* CarPlaySceneDelegate.swift in Sources */,
 				9F37C33780222697FECDDCEB /* MainSceneDelegate.swift in Sources */,
+				DC4DBF0B6CFD106B5DADAF61 /* NativeAudioPlayer.swift in Sources */,
 				823591EA92581D7B1554601B /* NativePlaybackStore.swift in Sources */,
 				51B2BCCD5E723019E9F895F1 /* NowPlayingManager.swift in Sources */,
 				4CFB4C3252EC993FF2E3C9A5 /* WebAppBridgeView.swift in Sources */,
@@ -229,6 +240,7 @@
 				3758E13821C444C9402A190A /* AudioSessionManager.swift in Sources */,
 				565AB7EA6CAB40B26EA12C7B /* CarPlaySceneDelegate.swift in Sources */,
 				EE807CEE22E07C932B53D8C3 /* MainSceneDelegate.swift in Sources */,
+				E17EB2CCF9D1609946193CCA /* NativeAudioPlayer.swift in Sources */,
 				6606D89FB353AF27D13B0857 /* NativePlaybackStore.swift in Sources */,
 				EA7813D54DF4719B458762BD /* NowPlayingManager.swift in Sources */,
 				B3AC25638C6385FD0352F32B /* WebAppBridgeView.swift in Sources */,
@@ -250,7 +262,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.moyun.audio;
+				PRODUCT_BUNDLE_IDENTIFIER = com.moyun.audio.finf;
 				PRODUCT_NAME = MoYunAudio;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -301,7 +313,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
@@ -379,7 +391,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.moyun.audio;
+				PRODUCT_BUNDLE_IDENTIFIER = com.moyun.audio.finf;
 				PRODUCT_NAME = MoYunAudio;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -390,7 +402,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";

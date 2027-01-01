@@ -432,6 +432,17 @@ function saveSettings() {
   );
 }
 
+function arrayBufferToBase64(arrayBuffer) {
+  const bytes = new Uint8Array(arrayBuffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, slice);
+  }
+  return btoa(binary);
+}
+
 function applyVolume(vol, muted = state.isMuted) {
   state.volume = Math.max(0, Math.min(1, vol));
   state.isMuted = muted;
@@ -441,6 +452,12 @@ function applyVolume(vol, muted = state.isMuted) {
   state.ttsAudioEl.volume = effective;
   if (state.ttsGainNode && state.audioCtx) {
     state.ttsGainNode.gain.setValueAtTime(effective, state.audioCtx.currentTime);
+  }
+  const nativeBridge = getNativeIosBridge();
+  if (nativeBridge) {
+    try {
+      nativeBridge.postMessage({ type: 'setNativeVolume', volume: effective });
+    } catch (_) {}
   }
   if (dom.volumeSlider) {
     dom.volumeSlider.value = String(pct);
@@ -1255,8 +1272,8 @@ function ensureAudioContext() {
     state.voiceBoostChain.setEnabled(state.voiceBoost);
     state.ttsGainNode.connect(state.voiceBoostChain.input);
 
-    // 优先经 MediaStreamDestination 输出到单一持久 <audio>，避免 iOS 息屏挂起 WebAudio
-    if (typeof state.audioCtx.createMediaStreamDestination === 'function') {
+    // 优先经 MediaStreamDestination 输出到单一持久 <audio>，避免 iOS 息屏挂起 WebAudio（原生 App 内由 AVAudioPlayer 接管，跳过 MediaStream）
+    if (!getNativeIosBridge() && typeof state.audioCtx.createMediaStreamDestination === 'function') {
       try {
         state.ttsStreamDest = state.audioCtx.createMediaStreamDestination();
         state.voiceBoostChain.output.connect(state.ttsStreamDest);
@@ -1286,7 +1303,10 @@ async function ensureTtsStreamReady() {
   if (!state.ttsStreamDest) return;
   if (!state.ttsStreamAudioEl.paused) return;
   try {
-    await state.ttsStreamAudioEl.play();
+    await Promise.race([
+      state.ttsStreamAudioEl.play(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('STREAM_PLAY_TIMEOUT')), 1500))
+    ]);
   } catch (_) {
     fallbackWebAudioToDirectDestination();
     return;
@@ -1354,6 +1374,12 @@ function stopPlayback() {
   abortActiveFishRequest();
   stopActiveBufferSource();
   stopKeepAliveAudio();
+  const nativeBridge = getNativeIosBridge();
+  if (nativeBridge) {
+    try {
+      nativeBridge.postMessage({ type: 'stopNativeAudio' });
+    } catch (_) {}
+  }
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
   }
@@ -1384,7 +1410,7 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
   if (state.ttsInFlight.has(cacheKey)) {
     return state.ttsInFlight.get(cacheKey);
   }
-  const maxAttempts = timeoutMs >= 45000 ? 1 : 3;
+  const maxAttempts = timeoutMs >= 45000 ? 1 : 2;
   const promise = (async () => {
     let lastErr;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -1558,7 +1584,7 @@ async function fetchFreeAiTTSBuffer(text, voiceId, externalSignal = null, meta =
     headers['X-Gemini-Api-Key'] = state.geminiApiKey;
   }
   const endpoint = isGemini ? GEMINI_TTS_ENDPOINT : isFish ? FISH_TTS_ENDPOINT : FREE_AI_TTS_ENDPOINT;
-  const timeoutMs = isFish ? 90000 : 20000;
+  const timeoutMs = meta?.timeoutOverride || (isFish ? 90000 : isGemini ? 20000 : 8000);
   const buf = await fetchTTSBuffer(
     endpoint,
     headers,
@@ -1621,6 +1647,20 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
     navigator.mediaSession.playbackState = 'playing';
   }
   const activeCh = getActiveBook()?.progress?.chapterIndex ?? 0;
+  const nativeBridge = getNativeIosBridge();
+  if (nativeBridge) {
+    stopActiveBufferSource();
+    state.nativeActiveAudio = { sessionId: currentSession, index, chapterIdx: activeCh };
+    const base64 = arrayBufferToBase64(arrayBuffer);
+    nativeBridge.postMessage({
+      type: 'playAudioBase64',
+      base64,
+      rate: playbackRate,
+      volume: state.isMuted ? 0 : state.volume,
+      sessionId: currentSession
+    });
+    return;
+  }
   const needsClientSpeed = Math.abs(playbackRate - 1.0) > 0.01;
   if (!needsClientSpeed) {
     const ctx = ensureAudioContext();
@@ -1759,11 +1799,20 @@ async function speakFromSentence(index) {
       state.activeFishController = fishController;
     }
 
+    let connectingTimer = null;
     try {
-      if (isFishVoice && !state.ttsPrefetchCache.has(getFreeAiTTSCacheKey(text, currentVoiceId))) {
+      const cacheHit = state.ttsPrefetchCache.has(getFreeAiTTSCacheKey(text, currentVoiceId));
+      if (isFishVoice && !cacheHit) {
         showToast('Fish 通道合成中…');
+      } else if (!cacheHit) {
+        connectingTimer = setTimeout(() => {
+          if (currentSession === state.ttsSessionId && state.isPlaying) {
+            showToast('正在连接云端语音…');
+          }
+        }, 400);
       }
       const buf = await fetchFreeAiTTSBuffer(text, currentVoiceId, fishController?.signal || null);
+      clearTimeout(connectingTimer);
       if (state.activeFishController === fishController) state.activeFishController = null;
       if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
 
@@ -1784,8 +1833,22 @@ async function speakFromSentence(index) {
       }
       return;
     } catch (err) {
+      clearTimeout(connectingTimer);
       if (state.activeFishController === fishController) state.activeFishController = null;
       if (err?.code === 'ABORTED' || currentSession !== state.ttsSessionId || !state.isPlaying) return;
+
+      if (isAutoMatch && !isGeminiVoice && !isFishVoice) {
+        try {
+          const cfFallbackVoice = 'fish:7f92f8afb8ec43bf81429cc1c9199cb1';
+          const cfBuf = await fetchFreeAiTTSBuffer(text, cfFallbackVoice, null, { timeoutOverride: 12000 });
+          if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+          showToast('已自动切换 Cloudflare 真人音色');
+          await playAudioBuffer(cfBuf, currentSession, index, state.speed, 'audio/mpeg');
+          return;
+        } catch (_) {
+          if (currentSession !== state.ttsSessionId || !state.isPlaying) return;
+        }
+      }
 
       if (isGeminiVoice && err?.code !== 'MISSING_GEMINI_KEY' && err?.code !== 'CF_PROXY_UNDEPLOYED') {
         const isDailyQuota = err?.code === 'gemini_daily_quota';
@@ -1833,12 +1896,37 @@ async function speakFromSentence(index) {
         return;
       }
       if (isFreeAi || document.hidden) {
-        stopPlayback();
-        showToast(err?.userMessage ? `合成失败：${err.userMessage}` : '语音合成网络波动，已暂停以保持音色一致');
-        return;
+        if (getNativeIosBridge()) {
+          showToast('云端通道暂不可达，已切换本机原生语音朗读');
+        } else {
+          stopPlayback();
+          showToast(err?.userMessage ? `合成失败：${err.userMessage}` : '语音合成网络波动，已暂停以保持音色一致');
+          return;
+        }
+      } else if (isAutoMatch) {
+        showToast('云端通道暂不可达，已切换本机原生语音朗读');
       }
-      // 仅「自动匹配」模式在前台完全离线时降级到本地语音
+      // 自动匹配或原生 App 兜底至本机原生语音
     }
+  }
+
+  // 原生 iOS App 使用宿主 AVSpeechSynthesizer 朗读（无视静音开关，锁屏可靠）
+  const nativeBridgeSpeech = getNativeIosBridge();
+  if (nativeBridgeSpeech) {
+    const presetNative = AI_LOCAL_PRESETS.find((p) => p.id === state.selectedVoiceURI);
+    const hasZh = /[\u4e00-\u9fa5]/.test(text);
+    const lang = presetNative?.lang || (hasZh ? 'zh-CN' : 'en-US');
+    const activeCh = getActiveBook()?.progress?.chapterIndex ?? 0;
+    state.nativeActiveAudio = { sessionId: currentSession, index, chapterIdx: activeCh };
+    nativeBridgeSpeech.postMessage({
+      type: 'speakNativeText',
+      text,
+      lang,
+      rate: Math.max(0.5, Math.min(2.0, state.speed * (presetNative?.rateScale || 1.0))),
+      volume: state.isMuted ? 0 : state.volume,
+      sessionId: currentSession
+    });
+    return;
   }
 
   // 本地 Web Speech API（含 AI 风格调校预设与系统音色）
@@ -2370,8 +2458,16 @@ function wireEvents() {
     const book = getActiveBook();
     if (book?.type === 'audio') {
       state.audioEl.playbackRate = state.speed;
-    } else if (restartTTS && book?.type === 'tts' && state.isPlaying) {
-      speakFromSentence(book.progress.sentenceIndex || 0);
+    } else {
+      const nativeBridge = getNativeIosBridge();
+      if (nativeBridge) {
+        try {
+          nativeBridge.postMessage({ type: 'setNativeRate', rate: state.speed });
+        } catch (_) {}
+      }
+      if (restartTTS && book?.type === 'tts' && state.isPlaying) {
+        speakFromSentence(book.progress.sentenceIndex || 0);
+      }
     }
     syncNativeNowPlaying();
   };
@@ -3663,10 +3759,42 @@ async function init() {
 
   const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
   if ('serviceWorker' in navigator && !isCustomAppScheme) {
-    navigator.serviceWorker.register('./sw.js?v=22').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=23').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
+
+  window.__moyunNativeAudioEvent = (raw) => {
+    const ev = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});
+    const meta = state.nativeActiveAudio;
+    if (!meta || ev.sessionId !== meta.sessionId || ev.sessionId !== state.ttsSessionId) return;
+    if (ev.type === 'started') {
+      if (ev.duration) startSentenceProgressAnim(meta.chapterIdx, meta.index, ev.duration);
+    } else if (ev.type === 'ended') {
+      if (state.isPlaying) speakFromSentence(meta.index + 1);
+    } else if (ev.type === 'error') {
+      if (state.isPlaying) {
+        const book = getActiveBook();
+        const text = state.sentences[meta.index] || '';
+        const nativeBridge = getNativeIosBridge();
+        if (nativeBridge && text && !meta.usedSpeechFallback) {
+          meta.usedSpeechFallback = true;
+          showToast('云端音频解码失败，已切换本机原生语音');
+          nativeBridge.postMessage({
+            type: 'speakNativeText',
+            text,
+            lang: /[\u4e00-\u9fa5]/.test(text) ? 'zh-CN' : 'en-US',
+            rate: state.speed,
+            volume: state.isMuted ? 0 : state.volume,
+            sessionId: meta.sessionId
+          });
+        } else {
+          stopPlayback();
+          showToast(ev.message ? `播放失败：${ev.message}` : '音频播放失败');
+        }
+      }
+    }
+  };
 
   window.__moyunNativeCommand = async (raw) => {
     const cmd = typeof raw === 'string' ? JSON.parse(raw) : (raw || {});

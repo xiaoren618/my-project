@@ -36,7 +36,20 @@ final class MoYunSchemeHandler: NSObject, WKURLSchemeHandler {
         }
 
         let mime = mimeType(for: candidate.pathExtension.lowercased())
-        let response = URLResponse(
+        let contentType = (mime.hasPrefix("text/") || mime.contains("javascript") || mime.contains("json"))
+            ? "\(mime); charset=utf-8"
+            : mime
+        let response: URLResponse = HTTPURLResponse(
+            url: url,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": contentType,
+                "Content-Length": String(data.count),
+                "Access-Control-Allow-Origin": "*",
+                "Cache-Control": "no-store"
+            ]
+        ) ?? URLResponse(
             url: url,
             mimeType: mime,
             expectedContentLength: data.count,
@@ -79,6 +92,27 @@ final class WebBridgeCoordinator: NSObject, WKScriptMessageHandler {
             switch type {
             case "activateAudioSession":
                 AudioSessionManager.shared.activate()
+            case "playAudioBase64":
+                let base64 = body["base64"] as? String ?? ""
+                let rate = Float((body["rate"] as? NSNumber)?.doubleValue ?? 1.0)
+                let volume = Float((body["volume"] as? NSNumber)?.doubleValue ?? 1.0)
+                let sessionId = (body["sessionId"] as? NSNumber)?.intValue ?? 0
+                NativeAudioPlayer.shared.playBase64Audio(base64, rate: rate, volume: volume, sessionId: sessionId)
+            case "speakNativeText":
+                let text = body["text"] as? String ?? ""
+                let lang = body["lang"] as? String ?? "zh-CN"
+                let rate = Float((body["rate"] as? NSNumber)?.doubleValue ?? 1.0)
+                let volume = Float((body["volume"] as? NSNumber)?.doubleValue ?? 1.0)
+                let sessionId = (body["sessionId"] as? NSNumber)?.intValue ?? 0
+                NativeAudioPlayer.shared.speakText(text, lang: lang, rate: rate, volume: volume, sessionId: sessionId)
+            case "stopNativeAudio":
+                NativeAudioPlayer.shared.stop()
+            case "setNativeVolume":
+                let volume = Float((body["volume"] as? NSNumber)?.doubleValue ?? 1.0)
+                NativeAudioPlayer.shared.setVolume(volume)
+            case "setNativeRate":
+                let rate = Float((body["rate"] as? NSNumber)?.doubleValue ?? 1.0)
+                NativeAudioPlayer.shared.setRate(rate)
             case "syncLibrary":
                 let rawBooks = body["books"] as? [[String: Any]] ?? []
                 let books: [NativeBookSummary] = rawBooks.compactMap { dict in
@@ -136,6 +170,17 @@ final class WebBridgeCoordinator: NSObject, WKScriptMessageHandler {
         let js = "window.__moyunNativeCommand && window.__moyunNativeCommand(\(json));"
         webView.evaluateJavaScript(js, completionHandler: nil)
     }
+
+    @MainActor
+    func dispatchAudioEvent(_ payload: [String: Any]) {
+        guard
+            let webView,
+            let data = try? JSONSerialization.data(withJSONObject: payload),
+            let json = String(data: data, encoding: .utf8)
+        else { return }
+        let js = "window.__moyunNativeAudioEvent && window.__moyunNativeAudioEvent(\(json));"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
 }
 
 struct WebAppBridgeView: UIViewRepresentable {
@@ -154,6 +199,9 @@ struct WebAppBridgeView: UIViewRepresentable {
         config.mediaTypesRequiringUserActionForPlayback = []
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        if #available(iOS 16.4, *) {
+            webView.isInspectable = true
+        }
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -162,6 +210,9 @@ struct WebAppBridgeView: UIViewRepresentable {
         Task { @MainActor in
             NativePlaybackStore.shared.commandHandler = { [weak coordinator = context.coordinator] payload in
                 coordinator?.dispatchCommand(payload)
+            }
+            NativeAudioPlayer.shared.onEvent = { [weak coordinator = context.coordinator] payload in
+                coordinator?.dispatchAudioEvent(payload)
             }
         }
 
