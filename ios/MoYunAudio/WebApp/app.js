@@ -2878,14 +2878,26 @@ function wireEvents() {
     document.getElementById('btn-ai-summary')?.addEventListener('click', () => {
       const book = getActiveBook();
       const ch = book?.chapters?.[book.progress?.chapterIndex || 0];
-      if (ch?.content) callAiAssist('summary', ch.content);
+      const text = (ch?.content || '').trim();
+      if (!text) {
+        dom.aiAssistModal.hidden = false;
+        dom.aiOutputBox.textContent = '当前章节暂无可供分析的文字内容（纯有声书暂不支持 AI 摘要）';
+        return;
+      }
+      callAiAssist('summary', text);
     });
     document.getElementById('btn-ai-recap')?.addEventListener('click', () => {
       const book = getActiveBook();
       if (!book) return;
       const idx = book.progress?.sentenceIndex || 0;
       const readText = state.sentences.slice(Math.max(0, idx - 25), idx + 1).join('\n');
-      callAiAssist('recap', readText || book.chapters[book.progress.chapterIndex || 0]?.content || '');
+      const recapText = (readText || book.chapters[book.progress.chapterIndex || 0]?.content || '').trim();
+      if (!recapText) {
+        dom.aiAssistModal.hidden = false;
+        dom.aiOutputBox.textContent = '当前章节暂无可供分析的文字内容（纯有声书暂不支持前情回顾）';
+        return;
+      }
+      callAiAssist('recap', recapText);
     });
   }
 

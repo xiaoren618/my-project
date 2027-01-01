@@ -171,6 +171,60 @@ function buildTestWav(pcmLength: number, sampleRate = 24_000): Uint8Array {
 	return out;
 }
 
+it("maps /v1/ai/assist 400 location and invalid-key errors to clear Chinese messages", async () => {
+	const originalFetch = globalThis.fetch;
+	try {
+		globalThis.fetch = async () =>
+			new Response(
+				JSON.stringify({
+					error: {
+						code: 400,
+						message: "User location is not supported for the API use.",
+					},
+				}),
+				{ status: 400, headers: { "Content-Type": "application/json" } },
+			);
+
+		const geoResp = await exports.default.fetch("https://example.com/v1/ai/assist", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Gemini-Api-Key": "test-key",
+			},
+			body: JSON.stringify({ mode: "summary", text: "道可道，非常道。" }),
+		});
+		expect(geoResp.status).toBe(400);
+		const geoBody = await geoResp.json<{ error: string }>();
+		expect(geoBody.error).toContain("地区受限");
+
+		globalThis.fetch = async () =>
+			new Response(
+				JSON.stringify({
+					error: {
+						code: 400,
+						message: "API key not valid. Please pass a valid API key.",
+						details: [{ reason: "API_KEY_INVALID" }],
+					},
+				}),
+				{ status: 400, headers: { "Content-Type": "application/json" } },
+			);
+
+		const keyResp = await exports.default.fetch("https://example.com/v1/ai/assist", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Gemini-Api-Key": "bad-key",
+			},
+			body: JSON.stringify({ mode: "recap", text: "道可道，非常道。" }),
+		});
+		expect(keyResp.status).toBe(400);
+		const keyBody = await keyResp.json<{ error: string }>();
+		expect(keyBody.error).toContain("Gemini API Key 无效");
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
 it("allows moyun://app origin and assembles PCM/multi-WAV Gemini audio chunks", async () => {
 	const iosOrigin = await exports.default.fetch("https://example.com/v1/audio/speech", {
 		method: "OPTIONS",

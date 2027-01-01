@@ -725,7 +725,25 @@ async function handleGeminiSpeech(
 	if (!upstream || !upstream.ok) {
 		const status = upstream?.status ?? 502;
 		const detail = upstream ? (await upstream.text()).slice(0, 400) : "Upstream failed";
-		console.error(JSON.stringify({ message: "gemini tts failed", status, voiceName }));
+		console.error(
+			JSON.stringify({
+				message: "gemini tts failed",
+				status,
+				voiceName,
+				detail: detail.slice(0, 180),
+			}),
+		);
+		if (status === 400 && /location is not supported/i.test(detail)) {
+			return jsonResponse(
+				{
+					code: "gemini_location_blocked",
+					error: "Gemini 音色节点地区受限，已自动切换备用真人音色",
+					detail,
+				},
+				corsHeaders,
+				400,
+			);
+		}
 		if (status === 429) {
 			const isDailyQuota = /per day|free tier|daily quota|rpd/i.test(detail);
 			return jsonResponse(
@@ -886,7 +904,14 @@ async function handleAiAssist(
 
 			lastStatus = upstream.status;
 			lastDetail = (await upstream.text()).slice(0, 300);
-			console.error(JSON.stringify({ message: "ai assist failed", status: lastStatus, model }));
+			console.error(
+				JSON.stringify({
+					message: "ai assist failed",
+					status: lastStatus,
+					model,
+					detail: lastDetail.slice(0, 180),
+				}),
+			);
 			if (lastStatus !== 429 && lastStatus < 500) {
 				break;
 			}
@@ -897,12 +922,18 @@ async function handleAiAssist(
 		}
 	}
 
+	let errorMessage = `AI 伴读请求失败 (HTTP ${lastStatus})`;
+	if (lastStatus === 429) {
+		errorMessage = "AI 伴读请求过于频繁，请稍后重试";
+	} else if (lastStatus === 400 && /location is not supported/i.test(lastDetail)) {
+		errorMessage = "AI 伴读节点地区受限，请稍后重试";
+	} else if (lastStatus === 400 && /API_KEY_INVALID|API key not valid/i.test(lastDetail)) {
+		errorMessage = "Gemini API Key 无效，请在设置中检查或清空自定义 Key 后使用内置通道";
+	}
+
 	return jsonResponse(
 		{
-			error:
-				lastStatus === 429
-					? "AI 伴读请求过于频繁，请稍后重试"
-					: `AI 伴读请求失败 (HTTP ${lastStatus})`,
+			error: errorMessage,
 			detail: lastDetail,
 		},
 		corsHeaders,

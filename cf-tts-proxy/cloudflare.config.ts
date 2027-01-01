@@ -6,6 +6,9 @@ export default defineConfig({
 		name: "moyun-tts-cf-proxy",
 		compatibilityDate: "2026-12-17",
 		entrypoint,
+		placement: {
+			region: "gcp:us-west1",
+		},
 		observability: {
 			enabled: true,
 			logs: { enabled: true },
