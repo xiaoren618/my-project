@@ -280,6 +280,7 @@ const state = {
   scrollSaveTimer: null,
   geminiFallbackUntil: 0,
   geminiFallbackNotifiedAt: 0,
+  nativeActiveAudio: null,
   currentObjectUrl: null
 };
 
@@ -546,12 +547,36 @@ function populateVoices() {
 
   const defaultOpt = document.createElement('option');
   defaultOpt.value = '';
-  defaultOpt.textContent = '自动匹配 · 晓晓 / Aria（免限额稳定真人 AI）';
+  defaultOpt.textContent = '自动匹配 · 晓晓 / 云希（优先中文真人 AI）';
   dom.voiceSelect.appendChild(defaultOpt);
 
-  // 0. Gemini 3.8 原生 AI 音色（Free Tier 10次/日，超限自动同性别续播）
+  // 1. 中文真人 AI 音色（免 Key 稳定推荐，置顶）
+  const zhAiGroup = document.createElement('optgroup');
+  zhAiGroup.label = '🎙️ 中文真人 AI 音色（免 Key 稳定推荐）';
+  FREE_AI_VOICES.filter((fv) => fv.lang === 'zh').forEach((fv) => {
+    const opt = document.createElement('option');
+    opt.value = fv.id;
+    opt.textContent = fv.label;
+    if (fv.id === state.selectedVoiceURI) opt.selected = true;
+    zhAiGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(zhAiGroup);
+
+  // 2. Fish Audio 中文真人音色
+  const zhFishGroup = document.createElement('optgroup');
+  zhFishGroup.label = '🐟 Fish Audio 中文真人音色';
+  FISH_AUDIO_VOICES.filter((fv) => fv.lang === 'zh').forEach((fv) => {
+    const opt = document.createElement('option');
+    opt.value = fv.id;
+    opt.textContent = fv.label;
+    if (fv.id === state.selectedVoiceURI) opt.selected = true;
+    zhFishGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(zhFishGroup);
+
+  // 3. Gemini 3.8 原生 AI（支持中英 · 免费 10次/日）
   const geminiGroup = document.createElement('optgroup');
-  geminiGroup.label = '✨ Gemini 3.8 原生 AI（免费 10次/日 · 超限自动续播）';
+  geminiGroup.label = '✨ Gemini 3.8 原生 AI（支持中英 · 免费 10次/日）';
   GEMINI_AUDIO_VOICES.forEach((gv) => {
     const opt = document.createElement('option');
     opt.value = gv.id;
@@ -561,50 +586,22 @@ function populateVoices() {
   });
   dom.voiceSelect.appendChild(geminiGroup);
 
-  // 0.5 免费真人 AI 音色（免 API Key，云端直连）
-  const zhAiGroup = document.createElement('optgroup');
-  zhAiGroup.label = '🎙️ 中文真人 AI 音色（免 Key 即用）';
-  const enAiGroup = document.createElement('optgroup');
-  enAiGroup.label = '🌐 英文真人 AI 音色（免 Key 即用）';
-  FREE_AI_VOICES.forEach((fv) => {
-    const opt = document.createElement('option');
-    opt.value = fv.id;
-    opt.textContent = fv.label;
-    if (fv.id === state.selectedVoiceURI) opt.selected = true;
-    (fv.lang === 'zh' ? zhAiGroup : enAiGroup).appendChild(opt);
-  });
-  dom.voiceSelect.appendChild(zhAiGroup);
-  dom.voiceSelect.appendChild(enAiGroup);
-
-  // 0.6 Fish Audio 真人音色
-  const fishGroup = document.createElement('optgroup');
-  fishGroup.label = '🐟 Fish Audio 真人音色';
-  FISH_AUDIO_VOICES.forEach((fv) => {
-    const opt = document.createElement('option');
-    opt.value = fv.id;
-    opt.textContent = fv.label;
-    if (fv.id === state.selectedVoiceURI) opt.selected = true;
-    fishGroup.appendChild(opt);
-  });
-  dom.voiceSelect.appendChild(fishGroup);
-  updateFishKeyBtn();
-
-  // 1. 本地 AI 风格调校音色（离线可用）
-  const aiPresetGroup = document.createElement('optgroup');
-  aiPresetGroup.label = '✨ AI 风格音色（本地即用）';
-  AI_LOCAL_PRESETS.forEach((p) => {
+  // 4. 中文 AI 风格音色（本机离线即用）
+  const zhPresetGroup = document.createElement('optgroup');
+  zhPresetGroup.label = '✨ 中文 AI 风格音色（本机离线即用）';
+  AI_LOCAL_PRESETS.filter((p) => p.lang === 'zh').forEach((p) => {
     const opt = document.createElement('option');
     opt.value = p.id;
     opt.textContent = p.label;
     if (p.id === state.selectedVoiceURI) opt.selected = true;
-    aiPresetGroup.appendChild(opt);
+    zhPresetGroup.appendChild(opt);
   });
-  dom.voiceSelect.appendChild(aiPresetGroup);
+  dom.voiceSelect.appendChild(zhPresetGroup);
 
-  // 3. 系统中文音色
+  // 5. 中文系统音色
   if (zhVoices.length) {
     const zhGroup = document.createElement('optgroup');
-    zhGroup.label = `中文系统音色 (${zhVoices.length})`;
+    zhGroup.label = `📱 中文系统音色 (${zhVoices.length})`;
     zhVoices.forEach((v) => {
       const opt = document.createElement('option');
       opt.value = v.voiceURI;
@@ -615,7 +612,44 @@ function populateVoices() {
     dom.voiceSelect.appendChild(zhGroup);
   }
 
-  // 4. 系统英文音色
+  // 6. 英文真人 AI 音色（免 Key 即用）
+  const enAiGroup = document.createElement('optgroup');
+  enAiGroup.label = '🌐 英文真人 AI 音色（免 Key 即用）';
+  FREE_AI_VOICES.filter((fv) => fv.lang === 'en').forEach((fv) => {
+    const opt = document.createElement('option');
+    opt.value = fv.id;
+    opt.textContent = fv.label;
+    if (fv.id === state.selectedVoiceURI) opt.selected = true;
+    enAiGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(enAiGroup);
+
+  // 7. Fish Audio 英文真人音色
+  const enFishGroup = document.createElement('optgroup');
+  enFishGroup.label = '🐟 Fish Audio 英文真人音色';
+  FISH_AUDIO_VOICES.filter((fv) => fv.lang === 'en').forEach((fv) => {
+    const opt = document.createElement('option');
+    opt.value = fv.id;
+    opt.textContent = fv.label;
+    if (fv.id === state.selectedVoiceURI) opt.selected = true;
+    enFishGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(enFishGroup);
+  updateFishKeyBtn();
+
+  // 8. 英文 AI 风格音色（本机离线）
+  const enPresetGroup = document.createElement('optgroup');
+  enPresetGroup.label = '✨ 英文 AI 风格音色（本机离线）';
+  AI_LOCAL_PRESETS.filter((p) => p.lang === 'en').forEach((p) => {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = p.label;
+    if (p.id === state.selectedVoiceURI) opt.selected = true;
+    enPresetGroup.appendChild(opt);
+  });
+  dom.voiceSelect.appendChild(enPresetGroup);
+
+  // 9. 英文系统音色
   if (enVoices.length) {
     const enGroup = document.createElement('optgroup');
     enGroup.label = `英文系统音色 (${enVoices.length})`;
@@ -1334,16 +1368,21 @@ function startPlayback() {
   if (!book) return;
 
   if (book.type === 'tts') {
+    const nativeBridge = getNativeIosBridge();
+    if (nativeBridge) {
+      // 原生 iOS App 内由宿主 Swift AVAudioPlayer / AVSpeechSynthesizer 全权接管，
+      // 严禁在 WKWebView WebContent 子进程调用 ensureAudioContext/startKeepAliveAudio 抢占 AVAudioSession 引发自中断死锁
+      try {
+        nativeBridge.postMessage({ type: 'activateAudioSession' });
+      } catch (_) {}
+      setPlayingUI(true);
+      speakFromSentence(book.progress.sentenceIndex || 0);
+      return;
+    }
     const isCloud = state.selectedVoiceURI.startsWith('ai-free:') || !state.selectedVoiceURI;
     if (!isCloud && !('speechSynthesis' in window)) {
       showToast('当前浏览器不支持系统语音朗读');
       return;
-    }
-    const nativeBridge = getNativeIosBridge();
-    if (nativeBridge) {
-      try {
-        nativeBridge.postMessage({ type: 'activateAudioSession' });
-      } catch (_) {}
     }
     ensureAudioContext();
     startKeepAliveAudio();
@@ -3759,7 +3798,7 @@ async function init() {
 
   const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
   if ('serviceWorker' in navigator && !isCustomAppScheme) {
-    navigator.serviceWorker.register('./sw.js?v=23').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=24').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

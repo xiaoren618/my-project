@@ -12,6 +12,10 @@ final class NativeAudioPlayer: NSObject {
     private var currentSessionId: Int = 0
     private var isSpeakingNative = false
 
+    var isActive: Bool {
+        (audioPlayer?.isPlaying == true) || isSpeakingNative || synthesizer.isSpeaking
+    }
+
     private override init() {
         super.init()
         synthesizer.delegate = self
@@ -41,12 +45,14 @@ final class NativeAudioPlayer: NSObject {
             audioPlayer = player
 
             if player.play() {
+                NSLog("MoYunAudio playBase64Audio started session=%d duration=%.2f bytes=%d", sessionId, player.duration, data.count)
                 onEvent?([
                     "type": "started",
                     "sessionId": sessionId,
                     "duration": max(0.1, player.duration)
                 ])
             } else {
+                NSLog("MoYunAudio playBase64Audio failed to start session=%d", sessionId)
                 audioPlayer = nil
                 onEvent?([
                     "type": "error",
@@ -55,6 +61,7 @@ final class NativeAudioPlayer: NSObject {
                 ])
             }
         } catch {
+            NSLog("MoYunAudio playBase64Audio error session=%d: %@", sessionId, error.localizedDescription)
             audioPlayer = nil
             onEvent?([
                 "type": "error",
@@ -88,6 +95,7 @@ final class NativeAudioPlayer: NSObject {
         utterance.volume = max(0.0, min(1.0, volume))
 
         isSpeakingNative = true
+        NSLog("MoYunAudio speakText started session=%d lang=%@ len=%d", sessionId, preferredLang, trimmed.count)
         synthesizer.speak(utterance)
 
         let estimated = max(0.8, Double(trimmed.count) / (preferredLang.hasPrefix("en") ? 14.0 : 4.2) / Double(clamped))
@@ -99,6 +107,9 @@ final class NativeAudioPlayer: NSObject {
     }
 
     func stop() {
+        if currentSessionId > 0 || isActive {
+            NSLog("MoYunAudio stop session=%d", currentSessionId)
+        }
         currentSessionId = 0
         stopInternal()
     }

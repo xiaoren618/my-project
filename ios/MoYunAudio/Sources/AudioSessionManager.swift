@@ -68,7 +68,17 @@ final class AudioSessionManager {
 
         switch type {
         case .began:
+            if let rawReason = userInfo[AVAudioSessionInterruptionReasonKey] as? UInt,
+               AVAudioSession.InterruptionReason(rawValue: rawReason) == .appWasSuspended {
+                NSLog("MoYunAudio ignoring appWasSuspended interruption")
+                return
+            }
+            guard NativeAudioPlayer.shared.isActive else {
+                NSLog("MoYunAudio ignoring non-active interruption")
+                return
+            }
             shouldResumeAfterInterruption = NativePlaybackStore.shared.snapshot.isPlaying
+            NSLog("MoYunAudio interruption began; pausing playback (shouldResume=%d)", shouldResumeAfterInterruption ? 1 : 0)
             NativePlaybackStore.shared.sendCommand(type: "pause")
         case .ended:
             let rawOptions = (userInfo[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
