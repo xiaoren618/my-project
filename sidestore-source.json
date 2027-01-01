@@ -1,0 +1,34 @@
+{
+  "$schema": "https://github.com/SideStore/sidestore-source-types/raw/main/schema.json",
+  "name": "墨韵听书官方源",
+  "identifier": "com.moyun.audio.source",
+  "subtitle": "墨韵听书 iOS 自签更新源（SideStore / AltStore）",
+  "description": "免付费个人 Apple ID 一键自签与续签墨韵听书 iOS 客户端。",
+  "iconURL": "https://moyun-audio.sy169856982.workers.dev/icon-512.png",
+  "website": "https://moyun-audio.sy169856982.workers.dev/",
+  "tintColor": "B8502C",
+  "apps": [
+    {
+      "name": "墨韵听书",
+      "bundleIdentifier": "com.moyun.audio.finf",
+      "developerName": "MoYun Audio",
+      "subtitle": "AI 真人朗读 · 本地电子书与有声书播放器",
+      "localizedDescription": "支持 EPUB/TXT/DOCX/PDF/M4B 导入、多通道免费 AI 真人音色（Gemini 3.8 / Fish Audio / Edge TTS）、跨章节无缝预加载、自由浏览防回弹、可折叠播放栏与锁屏后台连续播放。",
+      "iconURL": "https://moyun-audio.sy169856982.workers.dev/icon-512.png",
+      "tintColor": "B8502C",
+      "versions": [
+        {
+          "version": "1.27.0",
+          "buildVersion": "27",
+          "date": "2027-01-01",
+          "localizedDescription": "跨章节无缝预加载消除切章卡顿；听书自由浏览防回弹（仅点击「回到当前句」跳回）；底部播放栏支持一键折叠为右下角迷你胶囊；修复 AI 伴读地区路由 HTTP 400。",
+          "downloadURL": "https://moyun-audio.sy169856982.workers.dev/MoYunAudio.ipa",
+          "size": 1013354,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "permissions": []
+    }
+  ],
+  "news": []
+}

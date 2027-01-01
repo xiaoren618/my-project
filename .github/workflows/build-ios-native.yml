@@ -72,6 +72,24 @@ jobs:
             CODE_SIGN_ENTITLEMENTS="" \
             clean build
 
+      - name: Build Unsigned Device IPA (SideStore)
+        working-directory: ios/MoYunAudio
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project MoYunAudio.xcodeproj \
+            -scheme MoYunAudio \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/device-unsigned \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            clean build
+          mkdir -p ../../dist-ios/Payload
+          cp -R build/device-unsigned/Build/Products/Release-iphoneos/MoYunAudio.app ../../dist-ios/Payload/MoYunAudio.app
+          (cd ../../dist-ios && zip -qry MoYunAudio.ipa Payload && rm -rf Payload)
+
       - name: Package CarPlay Simulator app artifact
         run: |
           mkdir -p dist-ios
@@ -83,3 +101,10 @@ jobs:
           name: MoYunAudio-CarPlaySim-App
           path: dist-ios/MoYunAudioCarPlaySim.app
           retention-days: 14
+
+      - name: Upload Unsigned iOS IPA Artifact (SideStore)
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoYunAudio-Unsigned-IPA
+          path: dist-ios/MoYunAudio.ipa
+          retention-days: 30

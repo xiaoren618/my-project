@@ -163,6 +163,11 @@
 
         <!-- Persistent Player Dock -->
         <section class="player-dock" id="player-dock" aria-label="播放控制栏">
+          <div class="dock-collapse-bar">
+            <button class="dock-collapse-btn" id="btn-collapse-dock" type="button" title="收起播放栏" aria-label="收起播放栏" aria-expanded="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+          </div>
           <div class="progress-row">
             <span class="time-label" id="progress-current">0%</span>
             <input type="range" id="seek-slider" min="0" max="100" value="0" step="0.1" aria-label="播放进度" />
@@ -215,6 +220,17 @@
             </div>
           </div>
         </section>
+
+        <div class="dock-collapsed-pill" id="dock-collapsed-pill" hidden aria-label="已收起的播放控制">
+          <button class="mini-play-btn" id="btn-mini-play-pause" type="button" title="播放 / 暂停" aria-label="播放或暂停">
+            <svg class="mini-icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 3 20 12 6 21 6 3"/></svg>
+            <svg class="mini-icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+          </button>
+          <button class="mini-expand-btn" id="btn-expand-dock" type="button" title="展开播放控制栏" aria-label="展开播放控制栏">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+            <span>听书</span>
+          </button>
+        </div>
       </main>
 
       <!-- Right Sidebar: Chapters, Bookmarks & Search -->

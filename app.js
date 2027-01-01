@@ -274,10 +274,14 @@ const state = {
   ttsPrefetchCache: new Map(),
   ttsInFlight: new Map(),
   loadedChapters: new Map(),
+  chapterSentencesCache: new Map(),
   maxLoadedChapterIdx: -1,
   chapterSentinelObserver: null,
   scrollSyncRaf: 0,
   scrollSaveTimer: null,
+  userScrolledAway: false,
+  lastProgrammaticScrollAt: 0,
+  dockCollapsed: false,
   geminiFallbackUntil: 0,
   geminiFallbackNotifiedAt: 0,
   nativeActiveAudio: null,
@@ -309,6 +313,10 @@ const dom = {
   emptyState: document.getElementById('empty-state'),
   readerView: document.getElementById('reader-view'),
   playerDock: document.getElementById('player-dock'),
+  btnCollapseDock: document.getElementById('btn-collapse-dock'),
+  dockCollapsedPill: document.getElementById('dock-collapsed-pill'),
+  btnMiniPlayPause: document.getElementById('btn-mini-play-pause'),
+  btnExpandDock: document.getElementById('btn-expand-dock'),
   activeBookType: document.getElementById('active-book-type'),
   activeBookAuthor: document.getElementById('active-book-author'),
   activeChapterTitle: document.getElementById('active-chapter-title'),
@@ -404,6 +412,7 @@ function loadSettings() {
     if (saved.activeBookId) state.activeBookId = saved.activeBookId;
     if (typeof saved.listenSeconds === 'number') state.listenSeconds = saved.listenSeconds;
     if (typeof saved.volume === 'number') state.volume = saved.volume;
+    if (typeof saved.dockCollapsed === 'boolean') state.dockCollapsed = saved.dockCollapsed;
     if (typeof saved.selectedVoiceURI === 'string' && saved.selectedVoiceURI.startsWith('ai-cloud:')) state.selectedVoiceURI = '';
   } catch (_) {
     // Ignore malformed settings
@@ -428,9 +437,24 @@ function saveSettings() {
       skipSeconds: state.skipSeconds,
       webdav: state.webdav,
       activeBookId: state.activeBookId,
-      listenSeconds: state.listenSeconds
+      listenSeconds: state.listenSeconds,
+      dockCollapsed: state.dockCollapsed
     })
   );
+}
+
+function applyDockCollapsedUI() {
+  if (!dom.playerDock) return;
+  const hasBook = Boolean(getActiveBook());
+  const collapsed = Boolean(state.dockCollapsed && hasBook);
+  dom.playerDock.classList.toggle('is-collapsed', collapsed);
+  document.body.classList.toggle('dock-collapsed', collapsed);
+  if (dom.dockCollapsedPill) {
+    dom.dockCollapsedPill.hidden = !collapsed;
+  }
+  if (dom.btnCollapseDock) {
+    dom.btnCollapseDock.setAttribute('aria-expanded', String(!collapsed));
+  }
 }
 
 function arrayBufferToBase64(arrayBuffer) {
@@ -760,12 +784,14 @@ async function selectBook(bookId, autoPlay = false) {
     dom.readerView.hidden = true;
     dom.playerDock.hidden = true;
     dom.headerBookTitle.textContent = '选择一本书开始聆听';
+    applyDockCollapsedUI();
     return;
   }
 
   dom.emptyState.hidden = true;
   dom.readerView.hidden = false;
   dom.playerDock.hidden = false;
+  applyDockCollapsedUI();
 
   const chIdx = Math.min(book.progress?.chapterIndex || 0, book.chapters.length - 1);
   book.progress = book.progress || { chapterIndex: 0, sentenceIndex: 0, audioTime: 0 };
@@ -885,7 +911,7 @@ function updateScrollSentinel(book) {
   }
 }
 
-function activateChapterState(book, chapterIdx, { resetSentence = false, persist = true } = {}) {
+function activateChapterState(book, chapterIdx, { resetSentence = false, persist = true, deferUiRefresh = false } = {}) {
   const chapter = book.chapters[chapterIdx];
   if (!chapter) return;
   const loadedSentences = state.loadedChapters.get(chapterIdx);
@@ -897,14 +923,56 @@ function activateChapterState(book, chapterIdx, { resetSentence = false, persist
     book.progress.sentenceIndex = 0;
   }
   dom.activeChapterTitle.textContent = chapter.title;
-  renderChapters(book);
-  renderLibrary();
   updateTTSProgressUI(book.progress.sentenceIndex || 0, state.sentences.length);
-  updateMediaSession(book, chapter);
+  const syncMeta = () => {
+    renderChapters(book);
+    renderLibrary();
+    updateMediaSession(book, chapter);
+  };
+  if (deferUiRefresh) {
+    setTimeout(syncMeta, 0);
+  } else {
+    syncMeta();
+  }
   if (persist) {
     book.progress.updatedAt = Date.now();
     dbSaveProgress(book.id, book.progress).catch(() => {});
   }
+}
+
+function getChapterSentencesForPrefetch(book, chIdx) {
+  if (!book || book.type !== 'tts' || chIdx < 0 || chIdx >= book.chapters.length) return [];
+  const loaded = state.loadedChapters.get(chIdx);
+  if (loaded) return loaded;
+  const key = `${book.id}:${chIdx}`;
+  if (state.chapterSentencesCache.has(key)) return state.chapterSentencesCache.get(key);
+  const content = book.chapters[chIdx]?.content || '';
+  if (!content) return [];
+  const { allSentences } = splitIntoParagraphsAndSentences(content);
+  if (state.chapterSentencesCache.size > 16) {
+    const firstKey = state.chapterSentencesCache.keys().next().value;
+    state.chapterSentencesCache.delete(firstKey);
+  }
+  state.chapterSentencesCache.set(key, allSentences);
+  return allSentences;
+}
+
+function getUpcomingTtsItems(book, chapterIdx, sentenceIdx, count) {
+  const items = [];
+  if (!book || book.type !== 'tts' || count <= 0) return items;
+  let ch = chapterIdx;
+  let si = sentenceIdx + 1;
+  while (items.length < count && ch < book.chapters.length) {
+    const list = ch === chapterIdx ? state.sentences : getChapterSentencesForPrefetch(book, ch);
+    while (items.length < count && si < list.length) {
+      const text = list[si];
+      if (text) items.push({ chapterIdx: ch, sentenceIdx: si, text });
+      si += 1;
+    }
+    ch += 1;
+    si = 0;
+  }
+  return items;
 }
 
 function renderChapterBlock(book, chapterIdx, isFirstBlock) {
@@ -949,6 +1017,8 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
         }
         book.progress.sentenceIndex = sIdx;
         book.progress.updatedAt = Date.now();
+        state.userScrolledAway = false;
+        if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
         highlightSentence(sIdx, false, chapterIdx);
         updateTTSProgressUI(sIdx, state.sentences.length);
         dbSaveProgress(book.id, book.progress).catch(() => {});
@@ -1055,6 +1125,8 @@ async function loadChapter(book, chapterIdx, autoPlay = false) {
 
     const sIdx = Math.min(book.progress.sentenceIndex || 0, Math.max(0, allSentences.length - 1));
     book.progress.sentenceIndex = sIdx;
+    state.userScrolledAway = false;
+    if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
     highlightSentence(sIdx, true, chapterIdx);
     updateTTSProgressUI(sIdx, allSentences.length);
 
@@ -1168,6 +1240,7 @@ function highlightSentence(index, scrollIntoView = true, chapterIdx = null) {
   if (target) {
     target.classList.add('active');
     if (scrollIntoView) {
+      state.lastProgrammaticScrollAt = Date.now();
       target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   }
@@ -1200,6 +1273,7 @@ function setPlayingUI(playing) {
   dom.btnPlayPause.classList.toggle('playing', playing);
   dom.btnPlayPause.setAttribute('aria-pressed', String(playing));
   dom.btnPlayPause.title = playing ? '暂停 (空格)' : '播放 (空格)';
+  dom.btnMiniPlayPause?.classList.toggle('is-playing', playing);
   dom.iconPlay.style.display = playing ? 'none' : 'block';
   dom.iconPause.style.display = playing ? 'block' : 'none';
   dom.headerStatusDot.classList.toggle('playing', playing);
@@ -1521,7 +1595,7 @@ async function fetchTTSBuffer(endpoint, headers, body, cacheKey, timeoutMs = 180
           throw err;
         }
         const buf = await resp.arrayBuffer();
-        if (state.ttsPrefetchCache.size > 24) {
+        if (state.ttsPrefetchCache.size > 36) {
           const firstKey = state.ttsPrefetchCache.keys().next().value;
           state.ttsPrefetchCache.delete(firstKey);
         }
@@ -1817,13 +1891,26 @@ async function speakFromSentence(index) {
   if (!state.ttsAudioEl.paused) state.ttsAudioEl.pause();
 
   const text = state.sentences[index];
+  const activeCh = book.progress.chapterIndex || 0;
   book.progress.sentenceIndex = index;
   book.progress.updatedAt = Date.now();
-  highlightSentence(index, true, book.progress.chapterIndex);
+  highlightSentence(index, !state.userScrolledAway, activeCh);
+  if (state.userScrolledAway && dom.btnJumpCurrent) {
+    dom.btnJumpCurrent.hidden = false;
+  }
   updateTTSProgressUI(index, state.sentences.length);
   // 拆表后仅写入 ~80 字节进度记录，彻底告别逐句整本重写
   dbSaveProgress(book.id, book.progress).catch(() => {});
   syncNativeNowPlaying();
+
+  // 临近本章末尾（剩余 <= 3 句）提前预渲染下一章 DOM，消除切章主线程卡顿
+  if (index >= state.sentences.length - 3 && !state.loadedChapters.has(activeCh + 1) && activeCh + 1 < book.chapters.length) {
+    requestAnimationFrame(() => {
+      if (!state.loadedChapters.has(activeCh + 1)) {
+        appendNextChapterIfNeeded();
+      }
+    });
+  }
 
   // 0. 免费真人 AI 音色（自动匹配 或 手动选择 ai-free:）
   const isAutoMatch = !state.selectedVoiceURI;
@@ -1859,13 +1946,11 @@ async function speakFromSentence(index) {
     const isSerialChannel = isFishVoice || isGeminiVoice;
     const isGeminiFreeTier = isGeminiVoice && !state.geminiApiKey;
 
-    // 仅 Edge TTS 提前并发预取后 2 句；Fish 串行预取；Gemini 免费额度（10次/日）禁止预取避免浪费
+    // 仅 Edge TTS 提前并发预取后 3 句（自动跨章节）；Fish 串行预取；Gemini 免费额度（10次/日）禁止预取避免浪费
     if (!isSerialChannel) {
-      for (let offset = 1; offset <= 2; offset++) {
-        if (index + offset < state.sentences.length) {
-          const nextText = state.sentences[index + offset];
-          fetchFreeAiTTSBuffer(nextText, pickVoice(nextText)).catch(() => {});
-        }
+      const upcoming = getUpcomingTtsItems(book, activeCh, index, 3);
+      for (const item of upcoming) {
+        fetchFreeAiTTSBuffer(item.text, pickVoice(item.text)).catch(() => {});
       }
     }
 
@@ -1896,16 +1981,18 @@ async function speakFromSentence(index) {
       const mimeType = isGeminiVoice ? 'audio/wav' : 'audio/mpeg';
       await playAudioBuffer(buf, currentSession, index, playbackRate, mimeType);
 
-      // Fish 与自定义 Key Gemini：当前句已开始播放后再串行预取下 1 句
+      // Fish 与自定义 Key Gemini：当前句已开始播放后再串行预取下 1 句（自动跨章节）
       if (
         isSerialChannel &&
         !isGeminiFreeTier &&
         currentSession === state.ttsSessionId &&
-        state.isPlaying &&
-        index + 1 < state.sentences.length
+        state.isPlaying
       ) {
-        const nextText = state.sentences[index + 1];
-        fetchFreeAiTTSBuffer(nextText, pickVoice(nextText)).catch(() => {});
+        const upcomingSerial = getUpcomingTtsItems(book, activeCh, index, 1);
+        if (upcomingSerial[0]) {
+          const nextText = upcomingSerial[0].text;
+          fetchFreeAiTTSBuffer(nextText, pickVoice(nextText)).catch(() => {});
+        }
       }
       return;
     } catch (err) {
@@ -2062,7 +2149,7 @@ async function handleChapterFinished() {
         // Ensure next chapter block is appended continuously
       }
       if (state.loadedChapters.has(nextIdx)) {
-        activateChapterState(book, nextIdx, { resetSentence: true, persist: true });
+        activateChapterState(book, nextIdx, { resetSentence: true, persist: true, deferUiRefresh: true });
         speakFromSentence(0);
         return;
       }
@@ -2097,6 +2184,8 @@ function skipStep(direction) {
     );
     book.progress.sentenceIndex = next;
     book.progress.updatedAt = Date.now();
+    state.userScrolledAway = false;
+    if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
     highlightSentence(next, true, book.progress.chapterIndex);
     updateTTSProgressUI(next, state.sentences.length);
     dbSaveProgress(book.id, book.progress).catch(() => {});
@@ -2505,6 +2594,17 @@ function wireEvents() {
 
   // Player controls
   dom.btnPlayPause.addEventListener('click', togglePlayPause);
+  dom.btnMiniPlayPause?.addEventListener('click', togglePlayPause);
+  dom.btnCollapseDock?.addEventListener('click', () => {
+    state.dockCollapsed = true;
+    saveSettings();
+    applyDockCollapsedUI();
+  });
+  dom.btnExpandDock?.addEventListener('click', () => {
+    state.dockCollapsed = false;
+    saveSettings();
+    applyDockCollapsedUI();
+  });
   document.getElementById('btn-prev-chapter').addEventListener('click', () => {
     const book = getActiveBook();
     if (book) jumpToChapter((book.progress.chapterIndex || 0) - 1, state.isPlaying);
@@ -2641,6 +2741,8 @@ function wireEvents() {
     if (book.type === 'tts') {
       const idx = Math.floor(val);
       book.progress.sentenceIndex = idx;
+      state.userScrolledAway = false;
+      if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
       highlightSentence(idx, true);
       updateTTSProgressUI(idx, state.sentences.length);
       if (state.isPlaying) speakFromSentence(idx);
@@ -2820,6 +2922,8 @@ function wireEvents() {
           btn.addEventListener('click', async () => {
             book.progress.chapterIndex = m.ci;
             book.progress.sentenceIndex = m.si;
+            state.userScrolledAway = false;
+            if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
             await loadChapter(book, m.ci, false);
             highlightSentence(m.si, true, m.ci);
             closeMobileDrawers();
@@ -3061,6 +3165,7 @@ function wireEvents() {
     dom.btnJumpCurrent.addEventListener('click', () => {
       const book = getActiveBook();
       if (book?.type === 'tts') {
+        state.userScrolledAway = false;
         highlightSentence(book.progress.sentenceIndex || 0, true, book.progress.chapterIndex || 0);
         dom.btnJumpCurrent.hidden = true;
       }
@@ -3679,6 +3784,24 @@ function wireEvents() {
 
   // Continuous downward scroll: auto-append next chapter & sync active chapter header/TOC
   if (dom.readerView) {
+    let touchStartY = 0;
+    const markUserScrolledAway = () => {
+      if (state.isPlaying && getActiveBook()?.type === 'tts') {
+        state.userScrolledAway = true;
+        if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = false;
+      }
+    };
+    dom.readerView.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches[0]) touchStartY = e.touches[0].clientY;
+    }, { passive: true });
+    dom.readerView.addEventListener('touchmove', (e) => {
+      if (e.touches && e.touches[0] && Math.abs(e.touches[0].clientY - touchStartY) > 10) {
+        markUserScrolledAway();
+      }
+    }, { passive: true });
+    dom.readerView.addEventListener('wheel', (e) => {
+      if (Math.abs(e.deltaY) > 0) markUserScrolledAway();
+    }, { passive: true });
     dom.readerView.addEventListener('scroll', () => {
       if (state.scrollSyncRaf) return;
       state.scrollSyncRaf = requestAnimationFrame(() => {
@@ -3737,9 +3860,14 @@ function wireEvents() {
             const ar = activeEl.getBoundingClientRect();
             const vr = dom.readerView.getBoundingClientRect();
             const outOfView = ar.bottom < vr.top + 40 || ar.top > vr.bottom - 40;
-            dom.btnJumpCurrent.hidden = !outOfView;
+            const awayFromCenter = Math.abs((ar.top + ar.bottom) / 2 - (vr.top + vr.bottom) / 2) > vr.height * 0.28;
+            if (state.isPlaying && Date.now() - state.lastProgrammaticScrollAt > 700 && (outOfView || awayFromCenter)) {
+              state.userScrolledAway = true;
+            }
+            const shouldShow = (state.isPlaying && state.userScrolledAway) || outOfView;
+            dom.btnJumpCurrent.hidden = !shouldShow;
           } else {
-            dom.btnJumpCurrent.hidden = true;
+            dom.btnJumpCurrent.hidden = !(state.isPlaying && state.userScrolledAway);
           }
         }
       });
@@ -3837,7 +3965,7 @@ async function init() {
 
   const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
   if ('serviceWorker' in navigator && !isCustomAppScheme) {
-    navigator.serviceWorker.register('./sw.js?v=25').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=27').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }
