@@ -123,6 +123,42 @@ export function splitIntoParagraphsAndSentences(text) {
   return { allSentences, structured };
 }
 
+function normalizeForTitleCompare(str) {
+  return String(str || '')
+    .toLowerCase()
+    .replace(/[\s·•—\-–_:：.。!！?？,，、""''《》【】\[\]()（）]/g, '');
+}
+
+export function buildChapterSpeechData(chapter) {
+  const { allSentences, structured } = splitIntoParagraphsAndSentences(chapter?.content || '');
+  const titleText = String(chapter?.title || '').trim();
+  const normTitle = normalizeForTitleCompare(titleText);
+  const firstNorm = allSentences.length ? normalizeForTitleCompare(allSentences[0]) : '';
+  const shouldPrependTitle =
+    Boolean(titleText) &&
+    Boolean(normTitle) &&
+    (!firstNorm || (firstNorm !== normTitle && !firstNorm.startsWith(normTitle)));
+
+  if (!shouldPrependTitle) {
+    return {
+      allSentences,
+      structured,
+      hasTitleSentence: false,
+      titleText
+    };
+  }
+
+  return {
+    allSentences: [titleText, ...allSentences],
+    structured: structured.map((para) => ({
+      indices: para.indices.map((i) => i + 1),
+      pieces: para.pieces
+    })),
+    hasTitleSentence: true,
+    titleText
+  };
+}
+
 function decodeXmlEntities(str) {
   return str
     .replace(/&lt;/g, '<')

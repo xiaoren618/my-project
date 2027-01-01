@@ -24,7 +24,7 @@ import {
   parseM4bMetadata,
   parsePdf,
   parseTextIntoChapters,
-  splitIntoParagraphsAndSentences
+  buildChapterSpeechData
 } from './src/parser.js';
 import { buildBackupPayload, mergeBackupPayload, webdavRequest } from './src/sync.js';
 import { createVoiceBoostChain, encodePcmToWav, mergeAudioBuffersToWav, normalizeAudioBuffer } from './src/audio-fx.js';
@@ -946,9 +946,9 @@ function getChapterSentencesForPrefetch(book, chIdx) {
   if (loaded) return loaded;
   const key = `${book.id}:${chIdx}`;
   if (state.chapterSentencesCache.has(key)) return state.chapterSentencesCache.get(key);
-  const content = book.chapters[chIdx]?.content || '';
-  if (!content) return [];
-  const { allSentences } = splitIntoParagraphsAndSentences(content);
+  const ch = book.chapters[chIdx];
+  if (!ch) return [];
+  const { allSentences } = buildChapterSpeechData(ch);
   if (state.chapterSentencesCache.size > 16) {
     const firstKey = state.chapterSentencesCache.keys().next().value;
     state.chapterSentencesCache.delete(firstKey);
@@ -979,7 +979,7 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
   const chapter = book.chapters[chapterIdx];
   if (!chapter) return null;
 
-  const { allSentences, structured } = splitIntoParagraphsAndSentences(chapter.content);
+  const { allSentences, structured, hasTitleSentence, titleText } = buildChapterSpeechData(chapter);
   state.loadedChapters.set(chapterIdx, allSentences);
 
   const highlightSet = new Set(
@@ -992,10 +992,45 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
   section.className = 'chapter-block';
   section.dataset.chapterIndex = String(chapterIdx);
 
-  if (!isFirstBlock) {
+  const bindSentencePlayClick = (el, sIdx) => {
+    el.addEventListener('click', () => {
+      const sel = window.getSelection();
+      if (sel && sel.toString().trim().length > 0) return;
+      if (book.progress.chapterIndex !== chapterIdx) {
+        activateChapterState(book, chapterIdx, { resetSentence: false, persist: false });
+      }
+      book.progress.sentenceIndex = sIdx;
+      book.progress.updatedAt = Date.now();
+      state.userScrolledAway = false;
+      if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
+      highlightSentence(sIdx, false, chapterIdx);
+      updateTTSProgressUI(sIdx, state.sentences.length);
+      dbSaveProgress(book.id, book.progress).catch(() => {});
+      if (state.isPlaying) {
+        speakFromSentence(sIdx);
+      } else {
+        startPlayback();
+      }
+    });
+  };
+
+  if (isFirstBlock) {
+    dom.activeChapterTitle.dataset.chapterIndex = String(chapterIdx);
+    dom.activeChapterTitle.dataset.hasTitleSentence = hasTitleSentence ? '1' : '0';
+  } else {
     const heading = document.createElement('h2');
     heading.className = 'chapter-inline-title';
-    heading.textContent = chapter.title;
+    if (hasTitleSentence) {
+      const titleSpan = document.createElement('span');
+      titleSpan.className = `sentence chapter-title-sentence${highlightSet.has(0) ? ' is-highlighted' : ''}`;
+      titleSpan.dataset.chapterIndex = String(chapterIdx);
+      titleSpan.dataset.index = '0';
+      titleSpan.textContent = titleText;
+      bindSentencePlayClick(titleSpan, 0);
+      heading.appendChild(titleSpan);
+    } else {
+      heading.textContent = chapter.title;
+    }
     section.appendChild(heading);
   }
 
@@ -1009,25 +1044,7 @@ function renderChapterBlock(book, chapterIdx, isFirstBlock) {
       span.dataset.chapterIndex = String(chapterIdx);
       span.dataset.index = String(sIdx);
       span.textContent = piece;
-      span.addEventListener('click', () => {
-        const sel = window.getSelection();
-        if (sel && sel.toString().trim().length > 0) return;
-        if (book.progress.chapterIndex !== chapterIdx) {
-          activateChapterState(book, chapterIdx, { resetSentence: false, persist: false });
-        }
-        book.progress.sentenceIndex = sIdx;
-        book.progress.updatedAt = Date.now();
-        state.userScrolledAway = false;
-        if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
-        highlightSentence(sIdx, false, chapterIdx);
-        updateTTSProgressUI(sIdx, state.sentences.length);
-        dbSaveProgress(book.id, book.progress).catch(() => {});
-        if (state.isPlaying) {
-          speakFromSentence(sIdx);
-        } else {
-          startPlayback();
-        }
-      });
+      bindSentencePlayClick(span, sIdx);
       pEl.appendChild(span);
     });
     section.appendChild(pEl);
@@ -1232,11 +1249,19 @@ function highlightSentence(index, scrollIntoView = true, chapterIdx = null) {
   dom.readerContent.querySelectorAll('.sentence.active').forEach((el) => {
     el.classList.remove('active');
   });
+  dom.activeChapterTitle?.classList.remove('active');
   const book = getActiveBook();
   const targetCh = chapterIdx ?? book?.progress?.chapterIndex ?? 0;
-  const target =
+  let target =
     dom.readerContent.querySelector(`.sentence[data-chapter-index="${targetCh}"][data-index="${index}"]`) ||
-    dom.readerContent.querySelector(`.sentence[data-index="${index}"]`);
+    (index === 0 &&
+    dom.activeChapterTitle?.dataset.chapterIndex === String(targetCh) &&
+    dom.activeChapterTitle?.dataset.hasTitleSentence === '1'
+      ? dom.activeChapterTitle
+      : null);
+  if (!target) {
+    target = dom.readerContent.querySelector(`.sentence[data-index="${index}"]`);
+  }
   if (target) {
     target.classList.add('active');
     if (scrollIntoView) {
@@ -2605,6 +2630,28 @@ function wireEvents() {
     saveSettings();
     applyDockCollapsedUI();
   });
+  dom.activeChapterTitle?.addEventListener('click', () => {
+    const book = getActiveBook();
+    if (!book || book.type !== 'tts') return;
+    if (dom.activeChapterTitle.dataset.hasTitleSentence !== '1') return;
+    const chIdx = Number(dom.activeChapterTitle.dataset.chapterIndex);
+    if (!Number.isFinite(chIdx)) return;
+    if (book.progress.chapterIndex !== chIdx) {
+      activateChapterState(book, chIdx, { resetSentence: false, persist: false });
+    }
+    book.progress.sentenceIndex = 0;
+    book.progress.updatedAt = Date.now();
+    state.userScrolledAway = false;
+    if (dom.btnJumpCurrent) dom.btnJumpCurrent.hidden = true;
+    highlightSentence(0, false, chIdx);
+    updateTTSProgressUI(0, state.sentences.length);
+    dbSaveProgress(book.id, book.progress).catch(() => {});
+    if (state.isPlaying) {
+      speakFromSentence(0);
+    } else {
+      startPlayback();
+    }
+  });
   document.getElementById('btn-prev-chapter').addEventListener('click', () => {
     const book = getActiveBook();
     if (book) jumpToChapter((book.progress.chapterIndex || 0) - 1, state.isPlaying);
@@ -2894,7 +2941,7 @@ function wireEvents() {
         const matches = [];
         for (let ci = 0; ci < book.chapters.length && matches.length < 40; ci++) {
           const ch = book.chapters[ci];
-          const { allSentences } = splitIntoParagraphsAndSentences(ch.content || '');
+          const { allSentences } = buildChapterSpeechData(ch);
           for (let si = 0; si < allSentences.length && matches.length < 40; si++) {
             if (allSentences[si].toLowerCase().includes(q)) {
               matches.push({ ci, si, chapterTitle: ch.title, text: allSentences[si] });
@@ -3965,7 +4012,7 @@ async function init() {
 
   const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
   if ('serviceWorker' in navigator && !isCustomAppScheme) {
-    navigator.serviceWorker.register('./sw.js?v=27').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=28').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

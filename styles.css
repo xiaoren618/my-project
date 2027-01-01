@@ -585,6 +585,28 @@ button {
   font-weight: 700;
   line-height: 1.35;
   letter-spacing: -0.01em;
+  border-radius: 6px;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.chapter-title[data-has-title-sentence="1"] {
+  cursor: pointer;
+}
+
+.chapter-title.active {
+  display: inline-block;
+  padding: 2px 8px;
+  margin-left: -8px;
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.chapter-title-sentence {
+  display: inline;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 2px 4px;
+  margin-left: -4px;
 }
 
 .chapter-toolbar {

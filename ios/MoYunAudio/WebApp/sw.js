@@ -1,4 +1,4 @@
-const CACHE_NAME = 'moyun-audiobook-v27';
+const CACHE_NAME = 'moyun-audiobook-v28';
 const ASSETS = [
   './',
   './index.html',

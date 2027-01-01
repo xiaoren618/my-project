@@ -18,12 +18,12 @@
       "tintColor": "B8502C",
       "versions": [
         {
-          "version": "1.27.0",
-          "buildVersion": "27",
+          "version": "1.28.0",
+          "buildVersion": "28",
           "date": "2027-01-01",
-          "localizedDescription": "跨章节无缝预加载消除切章卡顿；听书自由浏览防回弹（仅点击「回到当前句」跳回）；底部播放栏支持一键折叠为右下角迷你胶囊；修复 AI 伴读地区路由 HTTP 400。",
+          "localizedDescription": "修复听书时跳过章节标题的问题（首章与后续章节均自动朗读标题并智能去重）；含跨章无缝预加载、防回弹浏览、可折叠播放栏与 AI 伴读修复。",
           "downloadURL": "https://moyun-audio.sy169856982.workers.dev/MoYunAudio.ipa",
-          "size": 1013354,
+          "size": 1014087,
           "minOSVersion": "16.0"
         }
       ],

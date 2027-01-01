@@ -6,7 +6,8 @@ import {
   parseDocx,
   parseM4bMetadata,
   parseTextIntoChapters,
-  splitIntoParagraphsAndSentences
+  splitIntoParagraphsAndSentences,
+  buildChapterSpeechData
 } from '../src/parser.js';
 import { parseEpub } from '../src/epub.js';
 import { buildBackupPayload, mergeBackupPayload } from '../src/sync.js';
@@ -119,6 +120,25 @@ test('parseTextIntoChapters and splitIntoParagraphsAndSentences work cleanly', (
   assert.equal(allSentences.length, 3);
   assert.equal(structured.length, 2);
   assert.equal(allSentences[0], '第一句。');
+});
+
+test('buildChapterSpeechData prepends chapter title once and deduplicates existing heading', () => {
+  const added = buildChapterSpeechData({
+    title: '第一章 · 道可道',
+    content: '道可道，非常道。名可名，非常名。'
+  });
+  assert.equal(added.hasTitleSentence, true);
+  assert.equal(added.allSentences[0], '第一章 · 道可道');
+  assert.equal(added.allSentences[1], '道可道，非常道。');
+  assert.equal(added.structured[0].indices[0], 1);
+
+  const deduped = buildChapterSpeechData({
+    title: '第一章 · 道可道',
+    content: '第一章 道可道\n道可道，非常道。'
+  });
+  assert.equal(deduped.hasTitleSentence, false);
+  assert.equal(deduped.allSentences[0], '第一章 道可道');
+  assert.equal(deduped.structured[0].indices[0], 0);
 });
 
 test('applyTtsCleanupRules filters noise, applies custom rules, and ignores bad regex', () => {
