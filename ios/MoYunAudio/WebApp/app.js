@@ -269,6 +269,10 @@ const state = {
   audioCtx: null,
   ttsGainNode: null,
   ttsStreamDest: null,
+  bgKeepAliveOsc: null,
+  bgKeepAliveGain: null,
+  bgGuardTimer: null,
+  ttsElUnlocked: false,
   activeBufferSource: null,
   activeFishController: null,
   ttsPrefetchCache: new Map(),
@@ -1356,9 +1360,94 @@ function createSilentKeepAliveUrl() {
   view.setUint16(34, 8, true);
   writeStr(36, 'data');
   view.setUint32(40, numSamples, true);
-  new Uint8Array(buffer, 44).fill(128); // 0x80 = silence in unsigned 8-bit PCM
+  const bytes = new Uint8Array(buffer, 44);
+  bytes.fill(128); // 0x80 = silence in unsigned 8-bit PCM
+  // 注入极微弱 ±1 LSB 周期心跳脉冲，避免 iOS Safari 判定全零静音死流而回收后台音频焦点
+  for (let i = 0; i < numSamples; i += 256) {
+    bytes[i] = (i / 256) % 2 === 0 ? 129 : 127;
+  }
   state.keepAliveUrl = URL.createObjectURL(new Blob([buffer], { type: 'audio/wav' }));
   return state.keepAliveUrl;
+}
+
+function setWebAudioPlaybackSession() {
+  try {
+    if ('audioSession' in navigator && navigator.audioSession) {
+      navigator.audioSession.type = 'playback';
+    }
+  } catch (_) {}
+}
+
+function primeTtsAudioElement() {
+  if (getNativeIosBridge() || state.ttsElUnlocked) return;
+  try {
+    const url = createSilentKeepAliveUrl();
+    state.ttsAudioEl.src = url;
+    state.ttsAudioEl.volume = 0.001;
+    state.ttsAudioEl.play().then(() => {
+      state.ttsElUnlocked = true;
+      if (state.ttsAudioEl.src === url) {
+        state.ttsAudioEl.pause();
+      }
+    }).catch(() => {});
+  } catch (_) {}
+}
+
+function startWebAudioHeartbeat() {
+  if (getNativeIosBridge() || !state.audioCtx || !state.voiceBoostChain) return;
+  if (state.bgKeepAliveOsc) return;
+  try {
+    const osc = state.audioCtx.createOscillator();
+    const gain = state.audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 20;
+    gain.gain.value = 0.00012; // ~ -78 dBFS，人耳不可听但保持 WebAudio/MediaStream 句间不断流
+    osc.connect(gain);
+    gain.connect(state.voiceBoostChain.output);
+    osc.start();
+    state.bgKeepAliveOsc = osc;
+    state.bgKeepAliveGain = gain;
+  } catch (_) {}
+}
+
+function stopWebAudioHeartbeat() {
+  if (state.bgKeepAliveOsc) {
+    try {
+      state.bgKeepAliveOsc.stop();
+      state.bgKeepAliveOsc.disconnect();
+    } catch (_) {}
+    state.bgKeepAliveOsc = null;
+  }
+  if (state.bgKeepAliveGain) {
+    try {
+      state.bgKeepAliveGain.disconnect();
+    } catch (_) {}
+    state.bgKeepAliveGain = null;
+  }
+}
+
+function startBgAudioGuard() {
+  if (getNativeIosBridge() || state.bgGuardTimer) return;
+  state.bgGuardTimer = setInterval(() => {
+    if (!state.isPlaying) return;
+    setWebAudioPlaybackSession();
+    if (state.audioCtx && (state.audioCtx.state === 'suspended' || state.audioCtx.state === 'interrupted')) {
+      state.audioCtx.resume().catch(() => {});
+    }
+    if (state.keepAliveAudioEl.paused) {
+      state.keepAliveAudioEl.play().catch(() => {});
+    }
+    if (state.ttsStreamDest && state.ttsStreamAudioEl.paused) {
+      state.ttsStreamAudioEl.play().catch(() => {});
+    }
+  }, 2000);
+}
+
+function stopBgAudioGuard() {
+  if (state.bgGuardTimer) {
+    clearInterval(state.bgGuardTimer);
+    state.bgGuardTimer = null;
+  }
 }
 
 function startKeepAliveAudio() {
@@ -1483,11 +1572,16 @@ function startPlayback() {
       showToast('当前浏览器不支持系统语音朗读');
       return;
     }
+    setWebAudioPlaybackSession();
     ensureAudioContext();
     startKeepAliveAudio();
+    primeTtsAudioElement();
+    startWebAudioHeartbeat();
+    startBgAudioGuard();
     setPlayingUI(true);
     speakFromSentence(book.progress.sentenceIndex || 0);
   } else {
+    setWebAudioPlaybackSession();
     state.audioEl.playbackRate = state.speed;
     state.audioEl.play().then(() => {
       setPlayingUI(true);
@@ -1511,6 +1605,8 @@ function stopPlayback() {
   state.ttsSessionId += 1;
   abortActiveFishRequest();
   stopActiveBufferSource();
+  stopWebAudioHeartbeat();
+  stopBgAudioGuard();
   stopKeepAliveAudio();
   const nativeBridge = getNativeIosBridge();
   if (nativeBridge) {
@@ -1843,6 +1939,15 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
         src.connect(state.ttsGainNode);
         state.activeBufferSource = src;
         startSentenceProgressAnim(activeCh, index, decoded.duration);
+        if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function') {
+          try {
+            navigator.mediaSession.setPositionState({
+              duration: Math.max(0.5, decoded.duration),
+              playbackRate: 1.0,
+              position: 0
+            });
+          } catch (_) {}
+        }
         src.onended = () => {
           if (state.activeBufferSource === src) {
             state.activeBufferSource = null;
@@ -1883,7 +1988,17 @@ async function playAudioBuffer(arrayBuffer, currentSession, index, playbackRate 
   state.ttsAudioEl.playbackRate = playbackRate;
   state.ttsAudioEl.onloadedmetadata = () => {
     if (currentSession === state.ttsSessionId && state.isPlaying) {
-      startSentenceProgressAnim(activeCh, index, state.ttsAudioEl.duration / Math.max(0.5, playbackRate));
+      const effDur = state.ttsAudioEl.duration / Math.max(0.5, playbackRate);
+      startSentenceProgressAnim(activeCh, index, effDur);
+      if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function' && Number.isFinite(effDur) && effDur > 0) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: effDur,
+            playbackRate: 1.0,
+            position: 0
+          });
+        } catch (_) {}
+      }
     }
   };
   state.ttsAudioEl.onended = () => {
@@ -2766,13 +2881,18 @@ function wireEvents() {
     });
   }
 
-  // 切回前台时若仍在播放状态但音频被系统暂停，自动恢复
+  // 前后台切换时主动保活与恢复（防止 iOS Safari 息屏中断音频上下文）
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && state.isPlaying) {
-      const book = getActiveBook();
-      if (book?.type === 'tts' && !state.activeBufferSource && state.ttsAudioEl.paused) {
-        ensureAudioContext();
-        startKeepAliveAudio();
+    if (!state.isPlaying) return;
+    const book = getActiveBook();
+    if (!getNativeIosBridge()) {
+      setWebAudioPlaybackSession();
+      ensureAudioContext();
+      startKeepAliveAudio();
+      startWebAudioHeartbeat();
+    }
+    if (!document.hidden) {
+      if (book?.type === 'tts' && !state.activeBufferSource && !state.nativeActiveAudio && state.ttsAudioEl.paused) {
         speakFromSentence(book.progress.sentenceIndex || 0);
       } else if (book?.type === 'audio' && state.audioEl.paused) {
         state.audioEl.play().catch(() => {});
@@ -4012,7 +4132,7 @@ async function init() {
 
   const isCustomAppScheme = location.protocol === 'moyun:' || location.protocol === 'capacitor:';
   if ('serviceWorker' in navigator && !isCustomAppScheme) {
-    navigator.serviceWorker.register('./sw.js?v=28').then((reg) => {
+    navigator.serviceWorker.register('./sw.js?v=29').then((reg) => {
       reg.update().catch(() => {});
     }).catch(() => {});
   }

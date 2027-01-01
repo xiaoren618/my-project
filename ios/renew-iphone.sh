@@ -242,8 +242,8 @@ if [[ "$DEV_RC" -ne 0 || ! -s "$DEVICE_INFO_FILE" ]]; then
   fi
   log "未检测到已连接的 iPhone 真机。"
   printf '\n请按以下步骤操作后重试：\n'
-  printf '  1) 用数据线将 iPhone 连接到 Mac 并解锁屏幕（首次需点「信任此电脑」）；\n'
-  printf '  2) 如想以后免插线自动续签：在 Xcode → Window → Devices and Simulators 选中你的 iPhone，勾选 "Connect via network"（需与 Mac 同 Wi-Fi）。\n\n'
+  printf '  1) 若用无线续签：确保 iPhone 与 Mac 连在同一个 Wi-Fi，并将 iPhone 解锁亮屏后重试；\n'
+  printf '  2) 若仍未发现：用数据线将 iPhone 连接 Mac 并点「信任此电脑」（CoreDevice 配对后即可支持无线续签）。\n\n'
   exit 1
 fi
 
@@ -268,6 +268,18 @@ cp "$REPO_ROOT/index.html" \
    "$REPO_ROOT/icon-512.png" \
    "$WEBAPP_DIR/"
 cp -R "$REPO_ROOT/src" "$WEBAPP_DIR/"
+
+# 4.5 若在工作区交互运行，顺手更新 ~/Developer/MoYunAudioAutoRenew 免TCC后台镜像
+AUTO_MIRROR="$HOME/Developer/MoYunAudioAutoRenew"
+if [[ "$REPO_ROOT" != "$AUTO_MIRROR" && -d "$AUTO_MIRROR" ]]; then
+  mkdir -p "$AUTO_MIRROR/ios"
+  cp "$REPO_ROOT/index.html" "$REPO_ROOT/styles.css" "$REPO_ROOT/app.js" "$REPO_ROOT/epub.js" "$REPO_ROOT/manifest.json" "$REPO_ROOT/sw.js" "$REPO_ROOT/icon.svg" "$REPO_ROOT/icon-192.png" "$REPO_ROOT/icon-512.png" "$AUTO_MIRROR/"
+  rm -rf "$AUTO_MIRROR/src" "$AUTO_MIRROR/ios/MoYunAudio"
+  cp -R "$REPO_ROOT/src" "$AUTO_MIRROR/"
+  cp -R "$IOS_DIR" "$AUTO_MIRROR/ios/"
+  cp "$SCRIPT_DIR/renew-iphone.sh" "$AUTO_MIRROR/ios/renew-iphone.sh"
+  chmod +x "$AUTO_MIRROR/ios/renew-iphone.sh"
+fi
 
 # 5. 使用固定 DerivedData 增量编译并自动刷新免费签名（带最多 3 次重试）
 if [[ ! -d "$PROJ_PATH" ]]; then
