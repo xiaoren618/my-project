@@ -99,38 +99,49 @@ sudo install -m 644 -o root -g wheel "$STAGE_HOSTS" /etc/hosts
 HOSTS_MODIFIED=1
 sudo dscacheutil -flushcache
 sudo killall -HUP mDNSResponder 2>/dev/null || true
-printf '[2/4] 已临时放行并刷新 DNS 缓存。\n'
+sudo killall mobileassetd 2>/dev/null || true
+sleep 1
+printf '[2/4] 已临时放行并刷新 DNS 与 mobileassetd 缓存。\n'
 
-# 4. 校验 mesu.apple.com 真实连通性
-printf '\n[3/4] 正在核验 mesu.apple.com 真实连通性...\n'
+# 4. 校验 Apple 域名真实 TLS 连通性（非 000 即已穿透 /etc/hosts）
+printf '\n[3/4] 正在核验 mesu.apple.com 与 gdmf.apple.com 连通性...\n'
 dscacheutil -q host -a name mesu.apple.com || true
-HTTP_CODE_FILE="$TMP_DIR/http_code.txt"
-set +e
-curl -sS -I --max-time 15 -o "$TMP_DIR/headers.txt" -w "%{http_code}" \
-  "https://mesu.apple.com/assets/macos/com_apple_MobileAsset_iOSSimulatorRuntime/com_apple_MobileAsset_iOSSimulatorRuntime.xml" \
-  > "$HTTP_CODE_FILE"
-CURL_RC=$?
-set -e
-HTTP_CODE="$(cat "$HTTP_CODE_FILE" 2>/dev/null || echo '000')"
-if [[ "$CURL_RC" -ne 0 || "$HTTP_CODE" != "200" ]]; then
-  printf '警告：mesu.apple.com 校验未返回 200（curl=%d, HTTP=%s）。\n' "$CURL_RC" "$HTTP_CODE"
-  printf '请先在 Shadowrocket / Clash Verge 中把 *.apple.com 设为直连后重试。\n'
+check_endpoint() {
+  local label="$1"
+  local url="$2"
+  local code_file="$TMP_DIR/${label}.code"
+  set +e
+  curl -sS -I --max-time 15 -o /dev/null -w "%{http_code}" "$url" > "$code_file"
+  local rc=$?
+  set -e
+  local code
+  code="$(cat "$code_file" 2>/dev/null || echo '000')"
+  printf '  • %s -> curl=%d HTTP=%s\n' "$label" "$rc" "$code"
+  if [[ "$rc" -ne 0 || "$code" == "000" ]]; then
+    return 1
+  fi
+  return 0
+}
+if ! check_endpoint "mesu" "https://mesu.apple.com/" || ! check_endpoint "gdmf" "https://gdmf.apple.com/v2/pmv"; then
+  printf '警告：仍无法连接 Apple 模拟器服务器。\n'
+  printf '请先确认代理软件（Shadowrocket / Clash Verge）已将 *.apple.com 设为直连或使用稳定节点后重试。\n'
   exit 1
 fi
-printf '连通性校验通过（HTTP %s）。\n' "$HTTP_CODE"
+printf '连通性校验通过。\n'
 
-# 5. 下载并安装 iOS Simulator Runtime（实时输出，不吞报错）
-printf '\n[4/4] 正在下载并安装 iOS Simulator Runtime（约 8.86 GB，支持断点，请保持网络稳定）...\n'
-DL_LOG="$TMP_DIR/xcode_download.log"
+# 5. 下载并安装 iOS Simulator Runtime（实时输出，并留存日志）
+printf '\n[4/4] 正在下载并安装 iOS Simulator Runtime（约 8.86 GB，请等待进度条完成，勿提前按回车/Ctrl+C）...\n'
+DL_LOG="/tmp/moyun-sim-download-last.log"
+: > "$DL_LOG"
 set +e
 DEVELOPER_DIR="$XCODE_APP/Contents/Developer" xcodebuild -downloadPlatform iOS 2>&1 | tee "$DL_LOG"
 DL_RC="${PIPESTATUS[0]}"
 set -e
 if [[ "$DL_RC" -ne 0 ]]; then
-  printf '\n下载失败（退出码 %d）。若中途断网，可直接重新运行本脚本续传。\n' "$DL_RC"
+  printf '\n下载失败（退出码 %d），完整日志已保存至：%s\n' "$DL_RC" "$DL_LOG"
   exit "$DL_RC"
 fi
 
 printf '\n=== 已安装的 Simulator Runtimes ===\n'
-DEVELOPER_DIR="$XCODE_APP/Contents/Developer" xcrun simctl list runtimes
+DEVELOPER_DIR="$XCODE_APP/Contents/Developer" xcrun simctl list runtimes | tee -a "$DL_LOG"
 printf '\n下载与安装完成！退出后将自动还原 /etc/hosts。\n'
